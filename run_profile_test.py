@@ -1,8 +1,9 @@
 from pathlib import Path
 import sys
+import time
 
 from src.config import get_default_steam_profile
-from src.steam_logics.profile_service import generate_profile_image
+from src.steam_logics.profile_service import cleanup_generated_images, generate_profile_image, save_profile_image
 
 
 USER_INPUT = sys.argv[1] if len(sys.argv) > 1 else get_default_steam_profile()
@@ -16,7 +17,10 @@ def make_output_path(user_input: str) -> Path:
 
 
 def main():
+    started_at = time.perf_counter()
+
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    removed = cleanup_generated_images(OUTPUT_DIR, max_age_hours=24, max_total_mb=500)
 
     steam_id, steam_api, image = generate_profile_image(USER_INPUT)
     output_path = make_output_path(USER_INPUT)
@@ -39,10 +43,12 @@ def main():
         f"community={ban_status.get('community_banned', False)}"
     )
     print(f"recent_count: {len(steam_api.get_recent_games())}")
+    print(f"cleanup_removed: {removed}")
 
-    image.save(output_path)
+    save_profile_image(image, output_path)
 
     print(f"saved: {output_path.resolve()}")
+    print(f"elapsed: {time.perf_counter() - started_at:.2f} sec")
 
 
 if __name__ == "__main__":

@@ -36,6 +36,15 @@ def get_env(name: str, default: str = "", required: bool = False) -> str:
     return value
 
 
+def get_int_env(name: str, default: int, minimum: int = 1) -> int:
+    value = get_env(name, str(default))
+    try:
+        parsed = int(value)
+    except ValueError:
+        return default
+    return max(minimum, parsed)
+
+
 def get_steam_api_key() -> str:
     return get_env("STEAM_API_KEY", required=True)
 
@@ -46,3 +55,11 @@ def get_default_steam_profile() -> str:
 
 def get_telegram_bot_token() -> str:
     return get_env("TELEGRAM_BOT_TOKEN")
+
+
+def get_profile_render_concurrency() -> int:
+    return get_int_env("PROFILE_RENDER_CONCURRENCY", 3)
+
+
+def get_profile_render_timeout_seconds() -> int:
+    return get_int_env("PROFILE_RENDER_TIMEOUT_SECONDS", 45)

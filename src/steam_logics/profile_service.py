@@ -1,7 +1,13 @@
+import time
+from io import BytesIO
+from pathlib import Path
+
 from PIL import Image
 
 from src.steam_logics.api import API_KEY, STEAM_ID, SteamAPI, resolve_steam_id
 from src.steam_logics.renderer import ProfileRenderer
+
+DEFAULT_GENERATED_DIR = Path("src/generated")
 
 
 def create_steam_api(user_input: str = STEAM_ID, api_key: str = API_KEY) -> SteamAPI:
@@ -13,3 +19,61 @@ def generate_profile_image(user_input: str = STEAM_ID, api_key: str = API_KEY) -
     steam_api = create_steam_api(user_input, api_key)
     image = ProfileRenderer(steam_api).generate_profile()
     return steam_api.steam_id, steam_api, image
+
+
+def image_to_png_bytes(image: Image.Image) -> bytes:
+    output = BytesIO()
+    image.save(output, format="PNG", optimize=True, compress_level=6)
+    return output.getvalue()
+
+
+def generate_profile_png_bytes(user_input: str = STEAM_ID, api_key: str = API_KEY) -> tuple[str, SteamAPI, bytes]:
+    steam_id, steam_api, image = generate_profile_image(user_input, api_key)
+    return steam_id, steam_api, image_to_png_bytes(image)
+
+
+def save_profile_image(image: Image.Image, output_path: Path) -> Path:
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    image.save(output_path, format="PNG", optimize=True, compress_level=6)
+    return output_path
+
+
+def cleanup_generated_images(
+    directory: Path = DEFAULT_GENERATED_DIR,
+    max_age_hours: int = 24,
+    max_total_mb: int = 500,
+) -> int:
+    if not directory.exists():
+        return 0
+
+    now = time.time()
+    max_age_seconds = max_age_hours * 60 * 60
+    png_files = sorted(
+        (path for path in directory.glob("*.png") if path.is_file()),
+        key=lambda path: path.stat().st_mtime,
+    )
+
+    removed = 0
+    for path in list(png_files):
+        try:
+            if now - path.stat().st_mtime > max_age_seconds:
+                path.unlink()
+                png_files.remove(path)
+                removed += 1
+        except OSError:
+            continue
+
+    max_total_bytes = max_total_mb * 1024 * 1024
+    total_size = sum(path.stat().st_size for path in png_files if path.exists())
+    for path in png_files:
+        if total_size <= max_total_bytes:
+            break
+        try:
+            file_size = path.stat().st_size
+            path.unlink()
+            total_size -= file_size
+            removed += 1
+        except OSError:
+            continue
+
+    return removed

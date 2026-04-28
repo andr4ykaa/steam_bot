@@ -1,14 +1,14 @@
 import hashlib
 import logging
 import re
-import urllib.request
 from io import BytesIO
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from src.steam_logics.api import SteamAPI
+from src.steam_logics.http_client import get_bytes
 from src.steam_logics.models import format_hours
 
 
@@ -65,8 +65,9 @@ STATUS_TEXTS = {
 
 
 class ProfileRenderer:
-    def __init__(self, steam_api: SteamAPI):
+    def __init__(self, steam_api: SteamAPI, bytes_loader: Callable[[str], bytes] = get_bytes):
         self.steam_api = steam_api
+        self._get_bytes = bytes_loader
         self.background: Optional[Image.Image] = None
         self.fonts = {}
         self._initialize()
@@ -137,8 +138,9 @@ class ProfileRenderer:
 
         try:
             if background_url:
-                with urllib.request.urlopen(background_url, timeout=10) as response:
-                    background = Image.open(BytesIO(response.read())).convert("RGBA")
+                background_bytes = self._get_bytes(background_url)
+                if background_bytes:
+                    background = Image.open(BytesIO(background_bytes)).convert("RGBA")
         except Exception as e:
             logging.error(f"Profile background load failed: {e}")
             background = None
@@ -172,10 +174,12 @@ class ProfileRenderer:
 
     def _draw_avatar(self):
         try:
-            with urllib.request.urlopen(self.steam_api.get_avatar_url()) as response:
-                avatar = Image.open(BytesIO(response.read()))
-                avatar = avatar.resize(AVATAR_SIZE, Image.Resampling.LANCZOS).convert("RGBA")
-                self.background.paste(avatar, AVATAR_POSITION, avatar)
+            avatar_bytes = self._get_bytes(self.steam_api.get_avatar_url())
+            if not avatar_bytes:
+                return
+            avatar = Image.open(BytesIO(avatar_bytes))
+            avatar = avatar.resize(AVATAR_SIZE, Image.Resampling.LANCZOS).convert("RGBA")
+            self.background.paste(avatar, AVATAR_POSITION, avatar)
         except Exception as e:
             logging.error(f"Avatar load failed: {e}")
 
@@ -193,8 +197,10 @@ class ProfileRenderer:
         cache_path = EMOTICONS_DIR / self._safe_cache_name(name, url)
         try:
             if not cache_path.exists():
-                with urllib.request.urlopen(url, timeout=10) as response:
-                    cache_path.write_bytes(response.read())
+                content = self._get_bytes(url)
+                if not content:
+                    return None
+                cache_path.write_bytes(content)
 
             emoticon = Image.open(cache_path).convert("RGBA")
             scale = PROFILE_SUMMARY_EMOTICON_SIZE / max(emoticon.height, 1)
@@ -213,8 +219,9 @@ class ProfileRenderer:
         cache_path = FLAGS_DIR / f"{code}.gif" if code else FLAGS_DIR / self._safe_cache_name("flag", url)
         try:
             if not cache_path.exists() and url:
-                with urllib.request.urlopen(url, timeout=10) as response:
-                    cache_path.write_bytes(response.read())
+                content = self._get_bytes(url)
+                if content:
+                    cache_path.write_bytes(content)
             if not cache_path.exists():
                 return None
 
@@ -490,9 +497,11 @@ class ProfileRenderer:
             return None
 
         try:
-            with urllib.request.urlopen(url, timeout=10) as response:
-                header = Image.open(BytesIO(response.read())).convert("RGBA")
-                return header.resize(RECENT_HEADER_SIZE)
+            header_bytes = self._get_bytes(url)
+            if not header_bytes:
+                return None
+            header = Image.open(BytesIO(header_bytes)).convert("RGBA")
+            return header.resize(RECENT_HEADER_SIZE)
         except Exception as e:
             logging.error(f"Game header load failed: {e}")
             return None
@@ -502,9 +511,11 @@ class ProfileRenderer:
             return None
 
         try:
-            with urllib.request.urlopen(url, timeout=10) as response:
-                icon = Image.open(BytesIO(response.read())).convert("RGBA")
-                return icon.resize(FEATURED_BADGE_ICON_SIZE, Image.Resampling.LANCZOS)
+            icon_bytes = self._get_bytes(url)
+            if not icon_bytes:
+                return None
+            icon = Image.open(BytesIO(icon_bytes)).convert("RGBA")
+            return icon.resize(FEATURED_BADGE_ICON_SIZE, Image.Resampling.LANCZOS)
         except Exception as e:
             logging.error(f"Featured badge icon load failed: {e}")
             return None

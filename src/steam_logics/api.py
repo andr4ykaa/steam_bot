@@ -1,13 +1,11 @@
 import datetime
 import html
-import json
 import logging
 import re
-import urllib.error
 import urllib.parse
-import urllib.request
 
 from src.config import get_default_steam_profile, get_steam_api_key
+from src.steam_logics.http_client import get_json, get_text
 from src.steam_logics.models import BanStatus, FeaturedBadge, RecentGame, format_hours
 
 
@@ -79,30 +77,10 @@ class SteamAPI:
         self._location_flag_url = None
 
     def _get_json(self, url: str, params: dict) -> dict:
-        query = urllib.parse.urlencode(params)
-        request_url = f"{url}?{query}"
-        try:
-            request = urllib.request.Request(
-                request_url,
-                headers={"User-Agent": "Mozilla/5.0 steam-bot-profile-renderer"},
-            )
-            with urllib.request.urlopen(request, timeout=10) as response:
-                return json.load(response)
-        except urllib.error.URLError as e:
-            logging.error(f"Steam API request failed: {e}")
-            return {}
+        return get_json(url, params)
 
     def _get_text(self, url: str) -> str:
-        try:
-            request = urllib.request.Request(
-                url,
-                headers={"User-Agent": "Mozilla/5.0 steam-bot-profile-renderer"},
-            )
-            with urllib.request.urlopen(request, timeout=10) as response:
-                return response.read().decode("utf-8", "ignore")
-        except urllib.error.URLError as e:
-            logging.error(f"Steam community request failed: {e}")
-            return ""
+        return get_text(url)
 
     def _get_profile_page(self) -> str:
         if self._profile_page is None:
