@@ -1,0 +1,11 @@
+.env
+.venv/
+venv/
+__pycache__/
+*.pyc
+.idea/
+src/generated/
+experiments/steam_logics/
+src/steam_logics/avatar_*.jpg
+src/steam_logics/profile_*.png
+src/steam_logics/hollow_circles_larger.png
