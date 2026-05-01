@@ -1,12 +1,15 @@
 import hashlib
 import logging
 import re
+import threading
+from collections import OrderedDict
 from io import BytesIO
 from pathlib import Path
 from typing import Callable, Optional, Tuple
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from src.config import get_render_image_cache_items
 from src.steam_logics.api import SteamAPI
 from src.steam_logics.http_client import get_bytes
 from src.steam_logics.models import format_hours
@@ -17,10 +20,10 @@ AVATAR_SIZE = (180, 180)
 AVATAR_POSITION = (58, 50)
 STATUS_POSITION = (680, 62)
 LAST_ONLINE_POSITION = (680, 102)
-TIMECREATED_POSITION = (680, 198)
-FEATURED_BADGE_POSITION = (680, 264)
+TIMECREATED_POSITION = (58, 264)
+FEATURED_BADGE_POSITION = (680, 198)
 FEATURED_BADGE_ICON_SIZE = (46, 46)
-BAN_STATUS_POSITION = (680, 326)
+BAN_STATUS_POSITION = (680, 270)
 BAN_STATUS_RIGHT = 946
 NAME_POSITION = (292, 66)
 NAME_MAX_WIDTH = 352
@@ -64,6 +67,60 @@ STATUS_TEXTS = {
 }
 
 
+_FONT_CACHE: dict[tuple[str, int], ImageFont.FreeTypeFont] = {}
+_LEVEL_BADGE_CACHE: dict[int, Image.Image] = {}
+_RENDER_IMAGE_CACHE: OrderedDict[tuple, Image.Image] = OrderedDict()
+_RENDER_CACHE_LOCK = threading.RLock()
+
+
+def _get_font(path: str, size: int) -> ImageFont.FreeTypeFont:
+    key = (path, size)
+    with _RENDER_CACHE_LOCK:
+        font = _FONT_CACHE.get(key)
+        if font:
+            return font
+
+    font = ImageFont.truetype(path, size)
+    with _RENDER_CACHE_LOCK:
+        _FONT_CACHE[key] = font
+    return font
+
+
+def _get_cached_image(key: tuple) -> Optional[Image.Image]:
+    with _RENDER_CACHE_LOCK:
+        image = _RENDER_IMAGE_CACHE.get(key)
+        if image is None:
+            return None
+        _RENDER_IMAGE_CACHE.move_to_end(key)
+        return image
+
+
+def _set_cached_image(key: tuple, image: Image.Image) -> Image.Image:
+    max_items = get_render_image_cache_items()
+    if max_items <= 0:
+        return image
+
+    with _RENDER_CACHE_LOCK:
+        _RENDER_IMAGE_CACHE[key] = image
+        _RENDER_IMAGE_CACHE.move_to_end(key)
+        while len(_RENDER_IMAGE_CACHE) > max_items:
+            _RENDER_IMAGE_CACHE.popitem(last=False)
+    return image
+
+
+def _renderer_cache_snapshot() -> dict:
+    with _RENDER_CACHE_LOCK:
+        return {
+            "fonts": len(_FONT_CACHE),
+            "level_badges": len(_LEVEL_BADGE_CACHE),
+            "images": len(_RENDER_IMAGE_CACHE),
+        }
+
+
+def get_renderer_cache_snapshot() -> dict:
+    return _renderer_cache_snapshot()
+
+
 class ProfileRenderer:
     def __init__(self, steam_api: SteamAPI, bytes_loader: Callable[[str], bytes] = get_bytes):
         self.steam_api = steam_api
@@ -79,25 +136,25 @@ class ProfileRenderer:
     def _load_fonts(self):
         try:
             self.fonts = {
-                "status": ImageFont.truetype(FONT_PATH, 30),
-                "last_online": ImageFont.truetype(FONT_PATH, 15),
-                "time_created": ImageFont.truetype(FONT_PATH, 21),
-                "name": ImageFont.truetype(FONT_PATH, 34),
-                "realname": ImageFont.truetype(FONT_PATH, 26),
-                "location": ImageFont.truetype(FONT_PATH, 15),
-                "profile_summary": ImageFont.truetype(FONT_PATH, 15),
-                "level": ImageFont.truetype(FONT_PATH, 26),
-                "level_small": ImageFont.truetype(FONT_PATH, 22),
-                "level_label": ImageFont.truetype(ARIAL_FONT_PATH, 29),
-                "recent_title": ImageFont.truetype(FONT_PATH, 23),
-                "recent_total": ImageFont.truetype(FONT_PATH, 20),
-                "recent_game": ImageFont.truetype(FONT_PATH, 20),
-                "recent_meta": ImageFont.truetype(FONT_PATH, 16),
-                "badge_name": ImageFont.truetype(FONT_PATH, 16),
-                "badge_xp": ImageFont.truetype(FONT_PATH, 14),
-                "ban_primary": ImageFont.truetype(FONT_PATH, 15),
-                "ban_secondary": ImageFont.truetype(FONT_PATH, 13),
-                "games_count": ImageFont.truetype(FONT_PATH, 13),
+                "status": _get_font(FONT_PATH, 30),
+                "last_online": _get_font(FONT_PATH, 15),
+                "time_created": _get_font(FONT_PATH, 21),
+                "name": _get_font(FONT_PATH, 34),
+                "realname": _get_font(FONT_PATH, 26),
+                "location": _get_font(FONT_PATH, 15),
+                "profile_summary": _get_font(FONT_PATH, 15),
+                "level": _get_font(FONT_PATH, 26),
+                "level_small": _get_font(FONT_PATH, 22),
+                "level_label": _get_font(ARIAL_FONT_PATH, 29),
+                "recent_title": _get_font(FONT_PATH, 23),
+                "recent_total": _get_font(FONT_PATH, 20),
+                "recent_game": _get_font(FONT_PATH, 20),
+                "recent_meta": _get_font(FONT_PATH, 16),
+                "badge_name": _get_font(FONT_PATH, 17),
+                "badge_xp": _get_font(FONT_PATH, 15),
+                "ban_primary": _get_font(FONT_PATH, 15),
+                "ban_secondary": _get_font(FONT_PATH, 17),
+                "games_count": _get_font(FONT_PATH, 17),
             }
         except IOError as e:
             logging.error(f"Font loading failed: {e}")
@@ -138,27 +195,40 @@ class ProfileRenderer:
 
         try:
             if background_url:
-                background_bytes = self._get_bytes(background_url)
-                if background_bytes:
-                    background = Image.open(BytesIO(background_bytes)).convert("RGBA")
+                cache_key = ("background", background_url, CANVAS_SIZE)
+                background = _get_cached_image(cache_key)
+                if background is None:
+                    background_bytes = self._get_bytes(background_url)
+                    if background_bytes:
+                        raw_background = Image.open(BytesIO(background_bytes)).convert("RGBA")
+                        background = self._prepare_background(raw_background)
+                        _set_cached_image(cache_key, background)
         except Exception as e:
             logging.error(f"Profile background load failed: {e}")
             background = None
 
         try:
             if background is None:
-                background = Image.open(BACKGROUND_PATH).convert("RGBA")
+                cache_key = ("background", BACKGROUND_PATH, CANVAS_SIZE)
+                background = _get_cached_image(cache_key)
+                if background is None:
+                    raw_background = Image.open(BACKGROUND_PATH).convert("RGBA")
+                    background = self._prepare_background(raw_background)
+                    _set_cached_image(cache_key, background)
         except FileNotFoundError:
             logging.error("Fallback background image not found, creating blank")
-            background = Image.new("RGBA", CANVAS_SIZE, (25, 22, 74))
+            background = self._prepare_background(Image.new("RGBA", CANVAS_SIZE, (25, 22, 74)))
         except Exception as e:
             logging.error(f"Background load error: {e}")
             raise
 
+        self.background = background.copy()
+
+    def _prepare_background(self, background: Image.Image) -> Image.Image:
         background = self._cover_image(background, CANVAS_SIZE)
         background = background.filter(ImageFilter.GaussianBlur(radius=1.2))
         overlay = Image.new("RGBA", CANVAS_SIZE, (8, 8, 26, 168))
-        self.background = Image.alpha_composite(background, overlay)
+        return Image.alpha_composite(background, overlay)
 
     @staticmethod
     def _cover_image(image: Image.Image, size: Tuple[int, int]) -> Image.Image:
@@ -174,14 +244,73 @@ class ProfileRenderer:
 
     def _draw_avatar(self):
         try:
-            avatar_bytes = self._get_bytes(self.steam_api.get_avatar_url())
-            if not avatar_bytes:
+            avatar_url = self.steam_api.get_avatar_url()
+            avatar = self._load_resized_url_image("avatar", avatar_url, AVATAR_SIZE)
+            if not avatar:
                 return
-            avatar = Image.open(BytesIO(avatar_bytes))
-            avatar = avatar.resize(AVATAR_SIZE, Image.Resampling.LANCZOS).convert("RGBA")
             self.background.paste(avatar, AVATAR_POSITION, avatar)
         except Exception as e:
             logging.error(f"Avatar load failed: {e}")
+
+    def _load_resized_url_image(
+        self,
+        kind: str,
+        url: str,
+        size: Tuple[int, int],
+        resample=Image.Resampling.LANCZOS,
+    ) -> Optional[Image.Image]:
+        if not url:
+            return None
+
+        cache_key = (kind, url, size)
+        image = _get_cached_image(cache_key)
+        if image:
+            return image
+
+        image_bytes = self._get_bytes(url)
+        if not image_bytes:
+            return None
+
+        image = Image.open(BytesIO(image_bytes)).convert("RGBA").resize(size, resample)
+        return _set_cached_image(cache_key, image)
+
+    def _load_resized_cached_file_image(
+        self,
+        kind: str,
+        cache_path: Path,
+        size: Tuple[int, int],
+        resample=Image.Resampling.LANCZOS,
+    ) -> Optional[Image.Image]:
+        cache_key = (kind, str(cache_path), size)
+        image = _get_cached_image(cache_key)
+        if image:
+            return image
+
+        if not cache_path.exists():
+            return None
+
+        image = Image.open(cache_path).convert("RGBA").resize(size, resample)
+        return _set_cached_image(cache_key, image)
+
+    def _load_scaled_cached_file_image(
+        self,
+        kind: str,
+        cache_path: Path,
+        target_height: int,
+    ) -> Optional[Image.Image]:
+        cache_key = (kind, str(cache_path), target_height)
+        image = _get_cached_image(cache_key)
+        if image:
+            return image
+
+        if not cache_path.exists():
+            return None
+
+        image = Image.open(cache_path).convert("RGBA")
+        scale = target_height / max(image.height, 1)
+        size = (max(1, round(image.width * scale)), target_height)
+        image = image.resize(size, Image.Resampling.LANCZOS)
+        return _set_cached_image(cache_key, image)
 
     @staticmethod
     def _safe_cache_name(name: str, url: str) -> str:
@@ -202,10 +331,7 @@ class ProfileRenderer:
                     return None
                 cache_path.write_bytes(content)
 
-            emoticon = Image.open(cache_path).convert("RGBA")
-            scale = PROFILE_SUMMARY_EMOTICON_SIZE / max(emoticon.height, 1)
-            size = (max(1, round(emoticon.width * scale)), PROFILE_SUMMARY_EMOTICON_SIZE)
-            return emoticon.resize(size, Image.Resampling.LANCZOS)
+            return self._load_scaled_cached_file_image("emoticon", cache_path, PROFILE_SUMMARY_EMOTICON_SIZE)
         except Exception as e:
             logging.error(f"Emoticon load failed: {e}")
             return None
@@ -225,8 +351,7 @@ class ProfileRenderer:
             if not cache_path.exists():
                 return None
 
-            flag = Image.open(cache_path).convert("RGBA")
-            return flag.resize((18, 12), Image.Resampling.LANCZOS)
+            return self._load_resized_cached_file_image("flag", cache_path, (18, 12))
         except Exception as e:
             logging.error(f"Flag load failed: {e}")
             return None
@@ -306,7 +431,7 @@ class ProfileRenderer:
         font = self.fonts.get("name")
         for size in range(start_size, min_size - 1, -1):
             try:
-                font = ImageFont.truetype(font_path, size)
+                font = _get_font(font_path, size)
             except IOError:
                 break
             if self._text_width(draw, text, font) <= max_width:
@@ -340,6 +465,24 @@ class ProfileRenderer:
             bbox, width = widths[index]
             draw.text((x - bbox[0], y), text, font=font, fill=color)
             x += width
+
+    def _draw_colored_left_aligned_parts(
+        self,
+        draw: ImageDraw.Draw,
+        x: int,
+        y: int,
+        parts: list[tuple[str, Tuple[int, int, int]]],
+        font_key: str,
+    ):
+        font = self.fonts.get(font_key)
+        if not font:
+            return
+
+        cursor_x = x
+        for text, color in parts:
+            bbox = draw.textbbox((0, 0), text, font=font)
+            draw.text((cursor_x - bbox[0], y), text, font=font, fill=color)
+            cursor_x += bbox[2] - bbox[0]
 
     def _draw_status(self, draw: ImageDraw.Draw):
         status = self.steam_api.get_online_status()
@@ -443,26 +586,37 @@ class ProfileRenderer:
 
     def _draw_level_badge(self, level: int):
         try:
-            if level < 100:
-                badge = Image.open(FONTS_DIR / "levels/hollow_circles_larger.png")
-                tens = (level // 10) % 10
-                crop = badge.crop((0, 48 * tens, 48, 48 * (tens + 1))).resize(
-                    (LEVEL_BADGE_SIZE, LEVEL_BADGE_SIZE),
-                    Image.Resampling.LANCZOS,
-                )
-            else:
-                badge_path = FONTS_DIR / f"levels/lvl_{level // 100 * 100}.png"
-                badge = Image.open(badge_path).convert("RGBA")
-                badge = badge.resize((int(badge.width * 1.5), int(badge.height * 1.5)))
-                tens = (level // 10) % 10
-                crop = badge.crop((0, 48 * tens, 48, 48 * (tens + 1))).resize(
-                    (LEVEL_BADGE_SIZE, LEVEL_BADGE_SIZE),
-                    Image.Resampling.LANCZOS,
-                )
-
+            crop = self._get_level_badge(level)
             self.background.paste(crop, LEVEL_BADGE_POSITION, crop)
         except Exception as e:
             logging.error(f"Level badge error: {e}")
+
+    def _get_level_badge(self, level: int) -> Image.Image:
+        with _RENDER_CACHE_LOCK:
+            cached = _LEVEL_BADGE_CACHE.get(level)
+            if cached:
+                return cached
+
+        if level < 100:
+            badge = Image.open(FONTS_DIR / "levels/hollow_circles_larger.png")
+            tens = (level // 10) % 10
+            crop = badge.crop((0, 48 * tens, 48, 48 * (tens + 1))).resize(
+                (LEVEL_BADGE_SIZE, LEVEL_BADGE_SIZE),
+                Image.Resampling.LANCZOS,
+            )
+        else:
+            badge_path = FONTS_DIR / f"levels/lvl_{level // 100 * 100}.png"
+            badge = Image.open(badge_path).convert("RGBA")
+            badge = badge.resize((int(badge.width * 1.5), int(badge.height * 1.5)))
+            tens = (level // 10) % 10
+            crop = badge.crop((0, 48 * tens, 48, 48 * (tens + 1))).resize(
+                (LEVEL_BADGE_SIZE, LEVEL_BADGE_SIZE),
+                Image.Resampling.LANCZOS,
+            )
+
+        with _RENDER_CACHE_LOCK:
+            _LEVEL_BADGE_CACHE[level] = crop
+        return crop
 
     def _draw_level_text(self, draw: ImageDraw.Draw, level: int):
         self._draw_text_element(draw, LEVEL_TEXT_POSITION, "Уровень", "level_label")
@@ -497,11 +651,7 @@ class ProfileRenderer:
             return None
 
         try:
-            header_bytes = self._get_bytes(url)
-            if not header_bytes:
-                return None
-            header = Image.open(BytesIO(header_bytes)).convert("RGBA")
-            return header.resize(RECENT_HEADER_SIZE)
+            return self._load_resized_url_image("game_header", url, RECENT_HEADER_SIZE)
         except Exception as e:
             logging.error(f"Game header load failed: {e}")
             return None
@@ -511,11 +661,7 @@ class ProfileRenderer:
             return None
 
         try:
-            icon_bytes = self._get_bytes(url)
-            if not icon_bytes:
-                return None
-            icon = Image.open(BytesIO(icon_bytes)).convert("RGBA")
-            return icon.resize(FEATURED_BADGE_ICON_SIZE, Image.Resampling.LANCZOS)
+            return self._load_resized_url_image("badge_icon", url, FEATURED_BADGE_ICON_SIZE)
         except Exception as e:
             logging.error(f"Featured badge icon load failed: {e}")
             return None
@@ -608,7 +754,7 @@ class ProfileRenderer:
         y = BAN_STATUS_POSITION[1]
 
         for index, line in enumerate(ban_lines):
-            self._draw_colored_right_aligned_parts(draw, BAN_STATUS_RIGHT, y + index * 18, line, "ban_secondary")
+            self._draw_colored_left_aligned_parts(draw, BAN_STATUS_POSITION[0], y + index * 18, line, "ban_secondary")
 
     def _draw_games_count(self, draw: ImageDraw.Draw):
         get_games_count = getattr(self.steam_api, "get_games_count", None)
@@ -619,10 +765,9 @@ class ProfileRenderer:
         if not games_count:
             return
 
-        self._draw_right_aligned_text(
+        self._draw_text_element(
             draw,
-            BAN_STATUS_RIGHT,
-            BAN_STATUS_POSITION[1] + 36,
+            (BAN_STATUS_POSITION[0], BAN_STATUS_POSITION[1] + 46),
             f"Игры: {games_count}",
             "games_count",
             (150, 158, 170),
