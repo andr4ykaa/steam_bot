@@ -4,6 +4,7 @@ venv/
 __pycache__/
 *.pyc
 .idea/
+.cache/
 src/generated/
 experiments/steam_logics/
 src/steam_logics/avatar_*.jpg

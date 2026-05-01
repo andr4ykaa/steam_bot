@@ -63,3 +63,55 @@ def get_profile_render_concurrency() -> int:
 
 def get_profile_render_timeout_seconds() -> int:
     return get_int_env("PROFILE_RENDER_TIMEOUT_SECONDS", 45)
+
+
+def get_profile_png_cache_ttl() -> int:
+    return get_int_env("PROFILE_PNG_CACHE_TTL", 30, minimum=0)
+
+
+def get_steam_cache_resolve_ttl() -> int:
+    return get_int_env("STEAM_CACHE_RESOLVE_TTL", 3600, minimum=0)
+
+
+def get_steam_cache_summary_ttl() -> int:
+    return get_int_env("STEAM_CACHE_SUMMARY_TTL", 30, minimum=0)
+
+
+def get_steam_cache_html_ttl() -> int:
+    return get_int_env("STEAM_CACHE_HTML_TTL", 300, minimum=0)
+
+
+def get_steam_cache_recent_ttl() -> int:
+    return get_int_env("STEAM_CACHE_RECENT_TTL", 45, minimum=0)
+
+
+def get_steam_cache_level_ttl() -> int:
+    return get_int_env("STEAM_CACHE_LEVEL_TTL", 900, minimum=0)
+
+
+def get_steam_cache_bans_ttl() -> int:
+    return get_int_env("STEAM_CACHE_BANS_TTL", 600, minimum=0)
+
+
+def get_steam_cache_games_ttl() -> int:
+    return get_int_env("STEAM_CACHE_GAMES_TTL", 900, minimum=0)
+
+
+def get_asset_memory_cache_items() -> int:
+    return get_int_env("ASSET_MEMORY_CACHE_ITEMS", 256, minimum=0)
+
+
+def get_asset_disk_cache_ttl_seconds() -> int:
+    return get_int_env("ASSET_DISK_CACHE_TTL_SECONDS", 604800, minimum=0)
+
+
+def get_asset_disk_cache_max_mb() -> int:
+    return get_int_env("ASSET_DISK_CACHE_MAX_MB", 512, minimum=0)
+
+
+def get_asset_fetch_concurrency() -> int:
+    return get_int_env("ASSET_FETCH_CONCURRENCY", 8)
+
+
+def get_render_image_cache_items() -> int:
+    return get_int_env("RENDER_IMAGE_CACHE_ITEMS", 128, minimum=0)

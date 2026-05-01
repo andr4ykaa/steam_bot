@@ -2,7 +2,17 @@ import asyncio
 import re
 import urllib.parse
 
+from src.config import (
+    get_steam_cache_bans_ttl,
+    get_steam_cache_games_ttl,
+    get_steam_cache_html_ttl,
+    get_steam_cache_level_ttl,
+    get_steam_cache_recent_ttl,
+    get_steam_cache_resolve_ttl,
+    get_steam_cache_summary_ttl,
+)
 from src.steam_logics.api import SteamAPI
+from src.steam_logics.cache import steam_data_cache
 from src.steam_logics.http_client import async_get_json, async_get_text
 from src.steam_logics.models import BanStatus, RecentGame, format_hours
 
@@ -28,41 +38,66 @@ async def async_resolve_steam_id(api_key: str, value: str) -> str:
     if not vanity:
         raise ValueError(f"Could not resolve Steam nickname from: {value}")
 
-    data = await async_get_json(
-        "https://api.steampowered.com/ISteamUser/ResolveVanityURL/v0001/",
-        {
-            "key": api_key,
-            "vanityurl": vanity,
-        },
-    )
+    cache_key = f"resolve:{vanity.lower()}"
 
-    response = data.get("response", {})
-    if response.get("success") != 1 or not response.get("steamid"):
-        message = response.get("message", "Steam profile not found")
-        raise ValueError(f"Could not resolve SteamID for '{value}': {message}")
+    async def fetch_steam_id() -> str:
+        data = await async_get_json(
+            "https://api.steampowered.com/ISteamUser/ResolveVanityURL/v0001/",
+            {
+                "key": api_key,
+                "vanityurl": vanity,
+            },
+        )
 
-    return response["steamid"]
+        response = data.get("response", {})
+        if response.get("success") != 1 or not response.get("steamid"):
+            message = response.get("message", "Steam profile not found")
+            raise ValueError(f"Could not resolve SteamID for '{value}': {message}")
+
+        return response["steamid"]
+
+    return await steam_data_cache.get_or_set(cache_key, get_steam_cache_resolve_ttl(), fetch_steam_id)
+
+
+async def _cached_json(cache_key: str, ttl_seconds: int, url: str, params: dict) -> dict:
+    async def fetch() -> dict:
+        return await async_get_json(url, params)
+
+    return await steam_data_cache.get_or_set(cache_key, ttl_seconds, fetch)
+
+
+async def _cached_text(cache_key: str, ttl_seconds: int, url: str) -> str:
+    async def fetch() -> str:
+        return await async_get_text(url)
+
+    return await steam_data_cache.get_or_set(cache_key, ttl_seconds, fetch)
 
 
 async def create_async_steam_api(api_key: str, user_input: str) -> SteamAPI:
     steam_id = await async_resolve_steam_id(api_key, user_input)
     steam_api = SteamAPI(api_key, steam_id)
 
-    summary_task = async_get_json(
+    summary_task = _cached_json(
+        f"summary:{steam_id}",
+        get_steam_cache_summary_ttl(),
         "https://api.steampowered.com/ISteamUser/GetPlayerSummaries/v0002/",
         {
             "key": api_key,
             "steamids": steam_id,
         },
     )
-    level_task = async_get_json(
+    level_task = _cached_json(
+        f"level:{steam_id}",
+        get_steam_cache_level_ttl(),
         "https://api.steampowered.com/IPlayerService/GetSteamLevel/v1/",
         {
             "key": api_key,
             "steamid": steam_id,
         },
     )
-    recent_task = async_get_json(
+    recent_task = _cached_json(
+        f"recent:{steam_id}:2",
+        get_steam_cache_recent_ttl(),
         "https://api.steampowered.com/IPlayerService/GetRecentlyPlayedGames/v1/",
         {
             "key": api_key,
@@ -71,14 +106,18 @@ async def create_async_steam_api(api_key: str, user_input: str) -> SteamAPI:
             "format": "json",
         },
     )
-    bans_task = async_get_json(
+    bans_task = _cached_json(
+        f"bans:{steam_id}",
+        get_steam_cache_bans_ttl(),
         "https://api.steampowered.com/ISteamUser/GetPlayerBans/v1/",
         {
             "key": api_key,
             "steamids": steam_id,
         },
     )
-    games_task = async_get_json(
+    games_task = _cached_json(
+        f"games_count:{steam_id}",
+        get_steam_cache_games_ttl(),
         "https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/",
         {
             "key": api_key,
@@ -87,7 +126,11 @@ async def create_async_steam_api(api_key: str, user_input: str) -> SteamAPI:
             "include_played_free_games": 1,
         },
     )
-    page_task = async_get_text(f"https://steamcommunity.com/profiles/{steam_id}/?l=russian")
+    page_task = _cached_text(
+        f"profile_html:{steam_id}:ru",
+        get_steam_cache_html_ttl(),
+        f"https://steamcommunity.com/profiles/{steam_id}/?l=russian",
+    )
 
     summary_data, level_data, recent_data, bans_data, games_data, profile_page = await asyncio.gather(
         summary_task,
