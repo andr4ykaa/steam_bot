@@ -4,7 +4,11 @@ venv/
 __pycache__/
 *.pyc
 .idea/
+.vscode/
 .cache/
+tests/
+src/database_logics/*.sqlite3
+src/database_logics/*.sqlite3-*
 src/generated/
 experiments/steam_logics/
 src/steam_logics/avatar_*.jpg

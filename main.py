@@ -1,20 +1,56 @@
-import json
-from aiogram import Bot, Dispatcher, types
-import requests
+import asyncio
+
+from aiogram import Bot, Dispatcher
+from aiogram.client.default import DefaultBotProperties
+from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.filters.command import Command
-from aiogram.types import InlineQueryResultArticle, InputTextMessageContent, InlineQuery
-from steamwebapi.api import ISteamUser
+
 from src.config import get_steam_api_key, get_telegram_bot_token
+from src.database_logics.database import steam_user_repository
+from src.steam_logics.async_profile_service import AsyncProfileRenderer
+from src.steam_logics.http_client import async_close_http_client
+from src.telegram_logics.handlers import setup_handlers
+from src.telegram_logics.retry_middleware import RetryRequestMiddleware
+from src.telegram_logics.service_notifications import notify_bot_started
 
-bot = Bot(token=get_telegram_bot_token())
-dp = Dispatcher(bot, storage=MemoryStorage())
-api = get_steam_api_key()
+
+ALLOWED_UPDATES = [
+    "message",
+    "callback_query",
+    "inline_query",
+    "chosen_inline_result",
+    "my_chat_member",
+]
 
 
-@dp.message_handler(Command("get"))
-async def handle_text(message: types.Message):
-    steam_id = message.text[4:]
-    response = json.loads(requests.get(f"https://api.steampowered.com/ISteamUser/GetPlayerSummaries/v0002/?key={api}&steamids={steam_id}"))
-    avatar_url = response_dict['response']['players'][0]['avatar']
-    response_img = requests.get(avatar_url)
+async def main() -> None:
+    bot_token = get_telegram_bot_token()
+    if not bot_token:
+        raise RuntimeError("Missing required environment variable: TELEGRAM_BOT_TOKEN")
+
+    session = AiohttpSession()
+    session.middleware(RetryRequestMiddleware())
+    bot = Bot(
+        token=bot_token,
+        session=session,
+        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
+    )
+    dispatcher = Dispatcher(storage=MemoryStorage())
+    renderer = AsyncProfileRenderer()
+
+    await steam_user_repository.initialize()
+    setup_handlers(dispatcher, renderer, get_steam_api_key())
+    await notify_bot_started(bot)
+
+    try:
+        await dispatcher.start_polling(bot, allowed_updates=ALLOWED_UPDATES)
+    finally:
+        await renderer.close()
+        await steam_user_repository.close()
+        await async_close_http_client()
+        await bot.session.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

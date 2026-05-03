@@ -49,6 +49,7 @@ RECENT_HEADER_SIZE = (185, 69)
 FONTS_DIR = Path(__file__).parent.parent / "resources"
 FONT_PATH = str(FONTS_DIR / "NotoSans-Medium.ttf")
 ARIAL_FONT_PATH = str(FONTS_DIR / "Arial-Regular.ttf")
+LEVELS_DIR = FONTS_DIR / "levels"
 
 BACKGROUND_PATH = str(FONTS_DIR / "background.png")
 EMOTICONS_DIR = FONTS_DIR / "emoticons"
@@ -69,6 +70,7 @@ STATUS_TEXTS = {
 
 _FONT_CACHE: dict[tuple[str, int], ImageFont.FreeTypeFont] = {}
 _LEVEL_BADGE_CACHE: dict[int, Image.Image] = {}
+_LEVEL_BADGE_SPRITE_CACHE: dict[int, Image.Image] = {}
 _RENDER_IMAGE_CACHE: OrderedDict[tuple, Image.Image] = OrderedDict()
 _RENDER_CACHE_LOCK = threading.RLock()
 
@@ -598,16 +600,14 @@ class ProfileRenderer:
                 return cached
 
         if level < 100:
-            badge = Image.open(FONTS_DIR / "levels/hollow_circles_larger.png")
+            badge = self._get_level_sprite(0)
             tens = (level // 10) % 10
             crop = badge.crop((0, 48 * tens, 48, 48 * (tens + 1))).resize(
                 (LEVEL_BADGE_SIZE, LEVEL_BADGE_SIZE),
                 Image.Resampling.LANCZOS,
             )
         else:
-            badge_path = FONTS_DIR / f"levels/lvl_{level // 100 * 100}.png"
-            badge = Image.open(badge_path).convert("RGBA")
-            badge = badge.resize((int(badge.width * 1.5), int(badge.height * 1.5)))
+            badge = self._get_level_sprite(level)
             tens = (level // 10) % 10
             crop = badge.crop((0, 48 * tens, 48, 48 * (tens + 1))).resize(
                 (LEVEL_BADGE_SIZE, LEVEL_BADGE_SIZE),
@@ -617,6 +617,36 @@ class ProfileRenderer:
         with _RENDER_CACHE_LOCK:
             _LEVEL_BADGE_CACHE[level] = crop
         return crop
+
+    @staticmethod
+    def _get_level_sprite_bucket(level: int) -> int:
+        if level < 100:
+            return 0
+        return min((level // 100) * 100, 5200)
+
+    def _get_level_sprite(self, level: int) -> Image.Image:
+        bucket = self._get_level_sprite_bucket(level)
+        with _RENDER_CACHE_LOCK:
+            cached = _LEVEL_BADGE_SPRITE_CACHE.get(bucket)
+            if cached:
+                return cached
+
+        if bucket == 0:
+            badge = Image.open(LEVELS_DIR / "hollow_circles_larger.png").convert("RGBA")
+        else:
+            badge_path = LEVELS_DIR / f"lvl_{bucket}.png"
+            if not badge_path.exists():
+                logging.warning("Level badge sprite missing: %s", badge_path)
+                return self._get_level_sprite(0)
+            badge = Image.open(badge_path).convert("RGBA")
+            badge = badge.resize(
+                (int(badge.width * 1.5), int(badge.height * 1.5)),
+                Image.Resampling.LANCZOS,
+            )
+
+        with _RENDER_CACHE_LOCK:
+            _LEVEL_BADGE_SPRITE_CACHE[bucket] = badge
+        return badge
 
     def _draw_level_text(self, draw: ImageDraw.Draw, level: int):
         self._draw_text_element(draw, LEVEL_TEXT_POSITION, "Уровень", "level_label")

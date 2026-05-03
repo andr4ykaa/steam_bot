@@ -98,3 +98,49 @@ class AsyncTTLCache:
 
 
 steam_data_cache = AsyncTTLCache()
+
+
+class AsyncSingleFlight:
+    def __init__(self):
+        self._tasks: dict[str, asyncio.Task] = {}
+        self._lock = asyncio.Lock()
+        self.starts = 0
+        self.joins = 0
+
+    async def do(self, key: str, factory: Callable[[], Awaitable[T]]) -> T:
+        async with self._lock:
+            task = self._tasks.get(key)
+            if task is not None:
+                self.joins += 1
+            else:
+                task = asyncio.create_task(factory())
+                self._tasks[key] = task
+                self.starts += 1
+                task.add_done_callback(lambda completed_task: self._schedule_forget(key, completed_task))
+
+        return await asyncio.shield(task)
+
+    def _schedule_forget(self, key: str, task: asyncio.Task) -> None:
+        try:
+            asyncio.create_task(self._forget(key, task))
+        except RuntimeError:
+            pass
+
+    async def _forget(self, key: str, task: asyncio.Task) -> None:
+        async with self._lock:
+            if self._tasks.get(key) is task:
+                self._tasks.pop(key, None)
+
+    async def snapshot(self) -> dict:
+        async with self._lock:
+            return {
+                "active": len(self._tasks),
+                "starts": self.starts,
+                "joins": self.joins,
+            }
+
+    async def clear(self) -> None:
+        async with self._lock:
+            self._tasks.clear()
+            self.starts = 0
+            self.joins = 0

@@ -1,5 +1,3 @@
-aiogram<4.0
-requests~=2.31.0
-steamwebapi~=0.1.4
-pillow~=10.2.0
-httpx~=0.27.0
+aiogram>=3.7,<4.0
+pillow>=10.2,<13.0
+httpx>=0.27,<0.29

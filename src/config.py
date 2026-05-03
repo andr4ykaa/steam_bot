@@ -23,7 +23,7 @@ def load_env(path: Path = ENV_PATH):
             continue
 
         name, value = line.split("=", 1)
-        name = name.strip()
+        name = name.strip().lstrip("\ufeff")
         value = value.strip().strip('"').strip("'")
         os.environ.setdefault(name, value)
 
@@ -45,6 +45,16 @@ def get_int_env(name: str, default: int, minimum: int = 1) -> int:
     return max(minimum, parsed)
 
 
+def get_optional_int_env(name: str) -> int | None:
+    value = get_env(name, "")
+    if not value:
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return None
+
+
 def get_steam_api_key() -> str:
     return get_env("STEAM_API_KEY", required=True)
 
@@ -57,12 +67,28 @@ def get_telegram_bot_token() -> str:
     return get_env("TELEGRAM_BOT_TOKEN")
 
 
+def get_telegram_service_chat_id() -> int | None:
+    return get_optional_int_env("TELEGRAM_SERVICE_CHAT_ID")
+
+
+def get_database_path() -> Path:
+    raw_path = get_env("DATABASE_PATH", "src/database_logics/steam_bot.sqlite3")
+    path = Path(raw_path)
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
+    return path
+
+
 def get_profile_render_concurrency() -> int:
     return get_int_env("PROFILE_RENDER_CONCURRENCY", 3)
 
 
 def get_profile_render_timeout_seconds() -> int:
     return get_int_env("PROFILE_RENDER_TIMEOUT_SECONDS", 45)
+
+
+def get_profile_render_queue_max_size() -> int:
+    return get_int_env("PROFILE_RENDER_QUEUE_MAX_SIZE", 100)
 
 
 def get_profile_png_cache_ttl() -> int:

@@ -5,25 +5,29 @@ from pathlib import Path
 from PIL import Image
 
 from src.steam_logics.api import API_KEY, STEAM_ID, SteamAPI, resolve_steam_id
+from src.steam_logics.metrics import timer
 from src.steam_logics.renderer import ProfileRenderer
 
 DEFAULT_GENERATED_DIR = Path("src/generated")
 
 
 def create_steam_api(user_input: str = STEAM_ID, api_key: str = API_KEY) -> SteamAPI:
-    steam_id = resolve_steam_id(api_key, user_input)
+    with timer("resolve.sync", input=user_input):
+        steam_id = resolve_steam_id(api_key, user_input)
     return SteamAPI(api_key, steam_id)
 
 
 def generate_profile_image(user_input: str = STEAM_ID, api_key: str = API_KEY) -> tuple[str, SteamAPI, Image.Image]:
     steam_api = create_steam_api(user_input, api_key)
-    image = ProfileRenderer(steam_api).generate_profile()
+    with timer("render.sync", steam_id=steam_api.steam_id):
+        image = ProfileRenderer(steam_api).generate_profile()
     return steam_api.steam_id, steam_api, image
 
 
 def image_to_png_bytes(image: Image.Image) -> bytes:
     output = BytesIO()
-    image.save(output, format="PNG", optimize=True, compress_level=6)
+    with timer("render.png_encode"):
+        image.save(output, format="PNG", optimize=True, compress_level=6)
     return output.getvalue()
 
 
@@ -34,7 +38,8 @@ def generate_profile_png_bytes(user_input: str = STEAM_ID, api_key: str = API_KE
 
 def save_profile_image(image: Image.Image, output_path: Path) -> Path:
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    image.save(output_path, format="PNG", optimize=True, compress_level=6)
+    with timer("save.image", path=output_path):
+        image.save(output_path, format="PNG", optimize=True, compress_level=6)
     return output_path
 
 
