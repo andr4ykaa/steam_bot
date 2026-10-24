@@ -1,0 +1,20 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: steam_bot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: steam_bot
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - steam_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U steam_bot -d steam_bot"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  steam_postgres_data:

@@ -1,0 +1,913 @@
+import hashlib
+import logging
+import re
+import threading
+from collections import OrderedDict
+from io import BytesIO
+from pathlib import Path
+from typing import Callable, Optional, Tuple
+
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+from src.config import get_render_image_cache_items
+from src.steam_logics.formatters import (
+    format_hours,
+    format_last_online_text,
+    format_profile_created_at,
+    sanitize_display_text,
+)
+from src.steam_logics.http_client import get_bytes
+from src.steam_logics.models import BanStatus, SteamProfileData
+
+
+CANVAS_SIZE = (1000, 650)
+AVATAR_SIZE = (180, 180)
+AVATAR_POSITION = (58, 50)
+STATUS_POSITION = (680, 62)
+LAST_ONLINE_POSITION = (680, 102)
+TIMECREATED_POSITION = (58, 264)
+FEATURED_BADGE_POSITION = (680, 198)
+FEATURED_BADGE_ICON_SIZE = (46, 46)
+BAN_STATUS_POSITION = (680, 270)
+BAN_STATUS_RIGHT = 946
+NAME_POSITION = (292, 66)
+NAME_MAX_WIDTH = 352
+NAME_MIN_FONT_SIZE = 24
+REALNAME_POSITION = (292, 118)
+LOCATION_POSITION = (292, 116)
+LOCATION_MAX_WIDTH = 352
+PROFILE_SUMMARY_MAX_WIDTH = 352
+PROFILE_SUMMARY_EMOTICON_SIZE = 20
+PROFILE_SUMMARY_GAP = 4
+LEVEL_TEXT_POSITION = (680, 144)
+LEVEL_NUM_POSITION = (800, 134)
+LEVEL_BADGE_POSITION = (800, 134)
+LEVEL_BADGE_SIZE = 50
+RECENT_TITLE_POSITION = (58, 374)
+RECENT_TOTAL_POSITION = (620, 374)
+RECENT_TOTAL_RIGHT = 946
+RECENT_FIRST_GAME_Y = 419
+RECENT_GAME_HEIGHT = 88
+RECENT_GAME_GAP = 14
+RECENT_HEADER_SIZE = (185, 69)
+
+FONTS_DIR = Path(__file__).parent.parent / "resources"
+FONT_PATH = str(FONTS_DIR / "NotoSans-Medium.ttf")
+ARIAL_FONT_PATH = str(FONTS_DIR / "Arial-Regular.ttf")
+LEVELS_DIR = FONTS_DIR / "levels"
+
+BACKGROUND_PATH = str(FONTS_DIR / "background.png")
+EMOTICONS_DIR = FONTS_DIR / "emoticons"
+FLAGS_DIR = FONTS_DIR / "flags"
+
+STATUS_COLORS = {
+    0: (137, 137, 137),
+    1: (87, 203, 222),
+    2: (238, 91, 91),
+    3: (180, 190, 204),
+    4: (150, 158, 170),
+    5: (87, 203, 222),
+    6: (87, 203, 222),
+    7: (140, 196, 38),
+}
+
+STATUS_TEXTS = {
+    0: "Не в сети",
+    1: "В сети",
+    2: "Занят",
+    3: "В сети, нет на месте",
+    4: "Спит",
+    5: "Хочет обменяться",
+    6: "Хочет играть",
+    7: "В игре",
+}
+
+
+_FONT_CACHE: dict[tuple[str, int], ImageFont.FreeTypeFont] = {}
+_LEVEL_BADGE_CACHE: dict[int, Image.Image] = {}
+_LEVEL_BADGE_SPRITE_CACHE: dict[int, Image.Image] = {}
+_RENDER_IMAGE_CACHE: OrderedDict[tuple, Image.Image] = OrderedDict()
+_RENDER_CACHE_LOCK = threading.RLock()
+
+
+def _get_font(path: str, size: int) -> ImageFont.FreeTypeFont:
+    key = (path, size)
+    with _RENDER_CACHE_LOCK:
+        font = _FONT_CACHE.get(key)
+        if font:
+            return font
+
+    font = ImageFont.truetype(path, size)
+    with _RENDER_CACHE_LOCK:
+        _FONT_CACHE[key] = font
+    return font
+
+
+def _get_cached_image(key: tuple) -> Optional[Image.Image]:
+    with _RENDER_CACHE_LOCK:
+        image = _RENDER_IMAGE_CACHE.get(key)
+        if image is None:
+            return None
+        _RENDER_IMAGE_CACHE.move_to_end(key)
+        return image
+
+
+def _set_cached_image(key: tuple, image: Image.Image) -> Image.Image:
+    max_items = get_render_image_cache_items()
+    if max_items <= 0:
+        return image
+
+    with _RENDER_CACHE_LOCK:
+        _RENDER_IMAGE_CACHE[key] = image
+        _RENDER_IMAGE_CACHE.move_to_end(key)
+        while len(_RENDER_IMAGE_CACHE) > max_items:
+            _RENDER_IMAGE_CACHE.popitem(last=False)
+    return image
+
+
+def _renderer_cache_snapshot() -> dict:
+    with _RENDER_CACHE_LOCK:
+        return {
+            "fonts": len(_FONT_CACHE),
+            "level_badges": len(_LEVEL_BADGE_CACHE),
+            "images": len(_RENDER_IMAGE_CACHE),
+        }
+
+
+def get_renderer_cache_snapshot() -> dict:
+    return _renderer_cache_snapshot()
+
+
+class ProfileRenderer:
+    def __init__(self, profile: SteamProfileData, bytes_loader: Callable[[str], bytes] = get_bytes):
+        self.profile = profile
+        self._get_bytes = bytes_loader
+        self.background: Optional[Image.Image] = None
+        self.fonts = {}
+        self._initialize()
+
+    def _initialize(self):
+        self._load_fonts()
+        self._load_background()
+
+    def _load_fonts(self):
+        try:
+            self.fonts = {
+                "status": _get_font(FONT_PATH, 30),
+                "last_online": _get_font(FONT_PATH, 15),
+                "time_created": _get_font(FONT_PATH, 21),
+                "name": _get_font(FONT_PATH, 34),
+                "realname": _get_font(FONT_PATH, 26),
+                "location": _get_font(FONT_PATH, 15),
+                "profile_summary": _get_font(FONT_PATH, 15),
+                "level": _get_font(FONT_PATH, 26),
+                "level_small": _get_font(FONT_PATH, 22),
+                "level_label": _get_font(ARIAL_FONT_PATH, 29),
+                "recent_title": _get_font(FONT_PATH, 23),
+                "recent_total": _get_font(FONT_PATH, 20),
+                "recent_game": _get_font(FONT_PATH, 20),
+                "recent_meta": _get_font(FONT_PATH, 16),
+                "badge_name": _get_font(FONT_PATH, 17),
+                "badge_xp": _get_font(FONT_PATH, 15),
+                "ban_primary": _get_font(FONT_PATH, 15),
+                "ban_secondary": _get_font(FONT_PATH, 17),
+                "games_count": _get_font(FONT_PATH, 17),
+            }
+        except IOError as e:
+            logging.error(f"Font loading failed: {e}")
+            self._load_fallback_fonts()
+
+    def _load_fallback_fonts(self):
+        self.fonts = {
+            key: ImageFont.load_default()
+            for key in [
+                "status",
+                "last_online",
+                "time_created",
+                "name",
+                "realname",
+                "location",
+                "profile_summary",
+                "level",
+                "level_small",
+                "level_label",
+                "recent_title",
+                "recent_total",
+                "recent_game",
+                "recent_meta",
+                "badge_name",
+                "badge_xp",
+                "ban_primary",
+                "ban_secondary",
+                "games_count",
+            ]
+        }
+
+    def _load_background(self):
+        background = None
+        background_url = self.profile.profile_background_url
+
+        try:
+            if background_url:
+                cache_key = ("background", background_url, CANVAS_SIZE)
+                background = _get_cached_image(cache_key)
+                if background is None:
+                    background_bytes = self._get_bytes(background_url)
+                    if background_bytes:
+                        raw_background = self._open_remote_image(background_bytes)
+                        background = self._prepare_background(raw_background)
+                        _set_cached_image(cache_key, background)
+        except Exception as e:
+            logging.error(f"Profile background load failed: {e}")
+            background = None
+
+        try:
+            if background is None:
+                cache_key = ("background", BACKGROUND_PATH, CANVAS_SIZE)
+                background = _get_cached_image(cache_key)
+                if background is None:
+                    raw_background = Image.open(BACKGROUND_PATH).convert("RGBA")
+                    background = self._prepare_background(raw_background)
+                    _set_cached_image(cache_key, background)
+        except FileNotFoundError:
+            logging.error("Fallback background image not found, creating blank")
+            background = self._prepare_background(Image.new("RGBA", CANVAS_SIZE, (25, 22, 74)))
+        except Exception as e:
+            logging.error(f"Background load error: {e}")
+            raise
+
+        self.background = background.copy()
+
+    def _prepare_background(self, background: Image.Image) -> Image.Image:
+        background = self._cover_image(background, CANVAS_SIZE)
+        background = background.filter(ImageFilter.GaussianBlur(radius=1.2))
+        overlay = Image.new("RGBA", CANVAS_SIZE, (8, 8, 26, 168))
+        return Image.alpha_composite(background, overlay)
+
+    @staticmethod
+    def _cover_image(image: Image.Image, size: Tuple[int, int]) -> Image.Image:
+        target_width, target_height = size
+        width, height = image.size
+        scale = max(target_width / width, target_height / height)
+        resized_size = (round(width * scale), round(height * scale))
+        image = image.resize(resized_size, Image.Resampling.LANCZOS)
+
+        left = (image.width - target_width) // 2
+        top = (image.height - target_height) // 2
+        return image.crop((left, top, left + target_width, top + target_height)).convert("RGBA")
+
+    def _draw_avatar(self):
+        try:
+            avatar_url = self.profile.avatar_url
+            avatar = self._load_resized_url_image("avatar", avatar_url, AVATAR_SIZE)
+            if not avatar:
+                return
+            self.background.paste(avatar, AVATAR_POSITION, avatar)
+        except Exception as e:
+            logging.error(f"Avatar load failed: {e}")
+
+    def _load_resized_url_image(
+        self,
+        kind: str,
+        url: str,
+        size: Tuple[int, int],
+        resample=Image.Resampling.LANCZOS,
+    ) -> Optional[Image.Image]:
+        if not url:
+            return None
+
+        cache_key = (kind, url, size)
+        image = _get_cached_image(cache_key)
+        if image:
+            return image
+
+        image_bytes = self._get_bytes(url)
+        if not image_bytes:
+            return None
+
+        image = self._open_remote_image(image_bytes).resize(size, resample)
+        return _set_cached_image(cache_key, image)
+
+    @staticmethod
+    def _open_remote_image(image_bytes: bytes) -> Image.Image:
+        image = Image.open(BytesIO(image_bytes))
+        if image.width * image.height > 25_000_000:
+            raise ValueError(f"Remote image dimensions are too large: {image.width}x{image.height}")
+        return image.convert("RGBA")
+
+    def _load_scaled_url_image(self, kind: str, url: str, target_height: int) -> Optional[Image.Image]:
+        if not url:
+            return None
+        cache_key = (kind, url, target_height)
+        image = _get_cached_image(cache_key)
+        if image:
+            return image
+        image_bytes = self._get_bytes(url)
+        if not image_bytes:
+            return None
+        image = self._open_remote_image(image_bytes)
+        scale = target_height / max(image.height, 1)
+        size = (max(1, round(image.width * scale)), target_height)
+        return _set_cached_image(cache_key, image.resize(size, Image.Resampling.LANCZOS))
+
+    def _load_resized_cached_file_image(
+        self,
+        kind: str,
+        cache_path: Path,
+        size: Tuple[int, int],
+        resample=Image.Resampling.LANCZOS,
+    ) -> Optional[Image.Image]:
+        cache_key = (kind, str(cache_path), size)
+        image = _get_cached_image(cache_key)
+        if image:
+            return image
+
+        if not cache_path.exists():
+            return None
+
+        image = Image.open(cache_path).convert("RGBA").resize(size, resample)
+        return _set_cached_image(cache_key, image)
+
+    def _load_scaled_cached_file_image(
+        self,
+        kind: str,
+        cache_path: Path,
+        target_height: int,
+    ) -> Optional[Image.Image]:
+        cache_key = (kind, str(cache_path), target_height)
+        image = _get_cached_image(cache_key)
+        if image:
+            return image
+
+        if not cache_path.exists():
+            return None
+
+        image = Image.open(cache_path).convert("RGBA")
+        scale = target_height / max(image.height, 1)
+        size = (max(1, round(image.width * scale)), target_height)
+        image = image.resize(size, Image.Resampling.LANCZOS)
+        return _set_cached_image(cache_key, image)
+
+    @staticmethod
+    def _safe_cache_name(name: str, url: str) -> str:
+        slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", name.strip(":") or "emoticon").strip("_")
+        digest = hashlib.sha1(url.encode("utf-8")).hexdigest()[:10]
+        return f"{slug}_{digest}.png"
+
+    def _load_emoticon(self, name: str, url: str) -> Optional[Image.Image]:
+        if not url:
+            return None
+
+        EMOTICONS_DIR.mkdir(parents=True, exist_ok=True)
+        cache_path = EMOTICONS_DIR / self._safe_cache_name(name, url)
+        try:
+            if cache_path.exists():
+                return self._load_scaled_cached_file_image("emoticon", cache_path, PROFILE_SUMMARY_EMOTICON_SIZE)
+            return self._load_scaled_url_image("emoticon", url, PROFILE_SUMMARY_EMOTICON_SIZE)
+        except Exception as e:
+            logging.error(f"Emoticon load failed: {e}")
+            return None
+
+    def _load_flag(self, code: str, url: str) -> Optional[Image.Image]:
+        code = (code or "").lower()
+        if not code and not url:
+            return None
+
+        FLAGS_DIR.mkdir(parents=True, exist_ok=True)
+        cache_path = FLAGS_DIR / f"{code}.gif" if code else FLAGS_DIR / self._safe_cache_name("flag", url)
+        try:
+            if not cache_path.exists() and url:
+                content = self._get_bytes(url)
+                if content:
+                    cache_path.write_bytes(content)
+            if not cache_path.exists():
+                return None
+
+            return self._load_resized_cached_file_image("flag", cache_path, (18, 12))
+        except Exception as e:
+            logging.error(f"Flag load failed: {e}")
+            return None
+
+    def _draw_text_element(
+        self,
+        draw: ImageDraw.Draw,
+        position: Tuple[int, int],
+        text: str,
+        font_key: str,
+        color: Tuple[int, int, int] = (255, 255, 255),
+    ):
+        if not text:
+            return
+
+        try:
+            draw.text(position, text, font=self.fonts[font_key], fill=color)
+        except KeyError:
+            logging.error(f"Font {font_key} not found")
+        except Exception as e:
+            logging.error(f"Text drawing error: {e}")
+
+    def _draw_right_aligned_text(
+        self,
+        draw: ImageDraw.Draw,
+        right: int,
+        y: int,
+        text: str,
+        font_key: str,
+        color: Tuple[int, int, int] = (255, 255, 255),
+    ):
+        if not text:
+            return
+
+        font = self.fonts.get(font_key)
+        if not font:
+            self._draw_text_element(draw, (right, y), text, font_key, color)
+            return
+
+        text_bbox = draw.textbbox((0, 0), text, font=font)
+        text_width = text_bbox[2] - text_bbox[0]
+        draw.text((right - text_width - text_bbox[0], y), text, font=font, fill=color)
+
+    def _draw_centered_text(
+        self,
+        draw: ImageDraw.Draw,
+        center: Tuple[int, int],
+        text: str,
+        font_key: str,
+        color: Tuple[int, int, int] = (255, 255, 255),
+    ) -> None:
+        font = self.fonts.get(font_key)
+        if not font or not text:
+            return
+
+        bbox = draw.textbbox((0, 0), text, font=font)
+        width = bbox[2] - bbox[0]
+        height = bbox[3] - bbox[1]
+        draw.text((center[0] - width // 2 - bbox[0], center[1] - height // 2 - bbox[1]), text, font=font, fill=color)
+
+    @staticmethod
+    def _text_width(draw: ImageDraw.Draw, text: str, font: ImageFont.FreeTypeFont) -> int:
+        bbox = draw.textbbox((0, 0), text, font=font)
+        return bbox[2] - bbox[0]
+
+    def _truncate_to_width(self, draw: ImageDraw.Draw, text: str, font: ImageFont.FreeTypeFont, max_width: int) -> str:
+        text = sanitize_display_text(text)
+        if max_width <= 0:
+            return ""
+        if self._text_width(draw, text, font) <= max_width:
+            return text
+
+        suffix = "…"
+        if self._text_width(draw, suffix, font) > max_width:
+            return ""
+        trimmed = text
+        while trimmed and self._text_width(draw, trimmed.rstrip() + suffix, font) > max_width:
+            trimmed = trimmed[:-1]
+        return trimmed.rstrip() + suffix if trimmed else suffix
+
+    def _draw_fitted_text(
+        self,
+        draw: ImageDraw.Draw,
+        position: Tuple[int, int],
+        text: str,
+        max_width: int,
+        font_path: str,
+        start_size: int,
+        min_size: int,
+        color: Tuple[int, int, int] = (255, 255, 255),
+    ):
+        text = sanitize_display_text(text)
+        if not text:
+            return
+
+        font = self.fonts.get("name")
+        for size in range(start_size, min_size - 1, -1):
+            try:
+                font = _get_font(font_path, size)
+            except IOError:
+                break
+            if self._text_width(draw, text, font) <= max_width:
+                break
+
+        fitted_text = self._truncate_to_width(draw, text, font, max_width)
+        draw.text(position, fitted_text, font=font, fill=color)
+
+    def _draw_colored_right_aligned_parts(
+        self,
+        draw: ImageDraw.Draw,
+        right: int,
+        y: int,
+        parts: list[tuple[str, Tuple[int, int, int]]],
+        font_key: str,
+    ):
+        font = self.fonts.get(font_key)
+        if not font:
+            return
+
+        widths = []
+        total_width = 0
+        for text, _color in parts:
+            bbox = draw.textbbox((0, 0), text, font=font)
+            width = bbox[2] - bbox[0]
+            widths.append((bbox, width))
+            total_width += width
+
+        x = right - total_width
+        for index, (text, color) in enumerate(parts):
+            bbox, width = widths[index]
+            draw.text((x - bbox[0], y), text, font=font, fill=color)
+            x += width
+
+    def _draw_colored_left_aligned_parts(
+        self,
+        draw: ImageDraw.Draw,
+        x: int,
+        y: int,
+        parts: list[tuple[str, Tuple[int, int, int]]],
+        font_key: str,
+    ):
+        font = self.fonts.get(font_key)
+        if not font:
+            return
+
+        cursor_x = x
+        for text, color in parts:
+            bbox = draw.textbbox((0, 0), text, font=font)
+            draw.text((cursor_x - bbox[0], y), text, font=font, fill=color)
+            cursor_x += bbox[2] - bbox[0]
+
+    def _draw_status(self, draw: ImageDraw.Draw):
+        status = self.profile.online_status
+        text = STATUS_TEXTS.get(status, "Статус неизвестен")
+        color = STATUS_COLORS.get(status, (255, 255, 255))
+        self._draw_text_element(draw, STATUS_POSITION, text, "status", color)
+
+        last_online_text = format_last_online_text(self.profile.online_status, self.profile.last_logoff_timestamp)
+        if last_online_text:
+            self._draw_text_element(
+                draw,
+                LAST_ONLINE_POSITION,
+                last_online_text,
+                "last_online",
+                (150, 158, 170),
+            )
+
+    def _draw_names(self, draw: ImageDraw.Draw):
+        self._draw_fitted_text(
+            draw,
+            NAME_POSITION,
+            self.profile.personaname,
+            NAME_MAX_WIDTH,
+            FONT_PATH,
+            34,
+            NAME_MIN_FONT_SIZE,
+        )
+
+        next_y = LOCATION_POSITION[1]
+        realname = self.profile.realname
+        if realname:
+            self._draw_text_element(draw, REALNAME_POSITION, realname, "realname")
+            next_y = REALNAME_POSITION[1] + 34
+
+        location = self.profile.location
+        if location:
+            location_x = LOCATION_POSITION[0]
+            flag_url = self.profile.location_flag_url
+            country_code = self.profile.location_country_code
+            flag = self._load_flag(country_code, flag_url)
+            if flag:
+                self.background.paste(flag, (location_x, next_y + 4), flag)
+                location_x += flag.width + 6
+
+            self._draw_fitted_text(
+                draw,
+                (location_x, next_y),
+                location,
+                LOCATION_MAX_WIDTH - (location_x - LOCATION_POSITION[0]),
+                FONT_PATH,
+                15,
+                12,
+                (205, 210, 220),
+            )
+            next_y += 24
+
+        self._draw_profile_summary(draw, next_y)
+
+    def _draw_profile_summary(self, draw: ImageDraw.Draw, y: int):
+        segments = self.profile.profile_summary_segments
+        if not segments:
+            return
+
+        font = self.fonts.get("profile_summary")
+        if not font:
+            return
+
+        x = NAME_POSITION[0]
+        max_x = NAME_POSITION[0] + PROFILE_SUMMARY_MAX_WIDTH
+        baseline_y = y
+        for segment in segments:
+            kind = segment.get("type")
+            if kind == "emoticon":
+                image = self._load_emoticon(segment.get("name", ""), segment.get("url", ""))
+                if not image:
+                    continue
+                if x + image.width > max_x:
+                    break
+                self.background.paste(image, (x, baseline_y - 1), image)
+                x += image.width + PROFILE_SUMMARY_GAP
+                continue
+
+            text = segment.get("text", "")
+            if not text:
+                continue
+            text = self._truncate_to_width(draw, text, font, max_x - x)
+            if not text:
+                break
+            draw.text((x, baseline_y), text, font=font, fill=(205, 210, 220))
+            x += self._text_width(draw, text, font) + PROFILE_SUMMARY_GAP
+            if x >= max_x:
+                break
+
+    def _draw_time_created(self, draw: ImageDraw.Draw):
+        time_text = format_profile_created_at(self.profile.timecreated_timestamp)
+        self._draw_text_element(draw, TIMECREATED_POSITION, time_text, "time_created")
+
+    def _draw_level_badge(self, level: int):
+        try:
+            crop = self._get_level_badge(level)
+            self.background.paste(crop, LEVEL_BADGE_POSITION, crop)
+        except Exception as e:
+            logging.error(f"Level badge error: {e}")
+
+    def _get_level_badge(self, level: int) -> Image.Image:
+        with _RENDER_CACHE_LOCK:
+            cached = _LEVEL_BADGE_CACHE.get(level)
+            if cached:
+                return cached
+
+        if level < 100:
+            badge = self._get_level_sprite(0)
+            tens = (level // 10) % 10
+            crop = badge.crop((0, 48 * tens, 48, 48 * (tens + 1))).resize(
+                (LEVEL_BADGE_SIZE, LEVEL_BADGE_SIZE),
+                Image.Resampling.LANCZOS,
+            )
+        else:
+            badge = self._get_level_sprite(level)
+            tens = (level // 10) % 10
+            crop = badge.crop((0, 48 * tens, 48, 48 * (tens + 1))).resize(
+                (LEVEL_BADGE_SIZE, LEVEL_BADGE_SIZE),
+                Image.Resampling.LANCZOS,
+            )
+
+        with _RENDER_CACHE_LOCK:
+            _LEVEL_BADGE_CACHE[level] = crop
+        return crop
+
+    @staticmethod
+    def _get_level_sprite_bucket(level: int) -> int:
+        if level < 100:
+            return 0
+        return min((level // 100) * 100, 5200)
+
+    def _get_level_sprite(self, level: int) -> Image.Image:
+        bucket = self._get_level_sprite_bucket(level)
+        with _RENDER_CACHE_LOCK:
+            cached = _LEVEL_BADGE_SPRITE_CACHE.get(bucket)
+            if cached:
+                return cached
+
+        if bucket == 0:
+            badge = Image.open(LEVELS_DIR / "hollow_circles_larger.png").convert("RGBA")
+        else:
+            badge_path = LEVELS_DIR / f"lvl_{bucket}.png"
+            if not badge_path.exists():
+                logging.warning("Level badge sprite missing: %s", badge_path)
+                return self._get_level_sprite(0)
+            badge = Image.open(badge_path).convert("RGBA")
+            badge = badge.resize(
+                (int(badge.width * 1.5), int(badge.height * 1.5)),
+                Image.Resampling.LANCZOS,
+            )
+
+        with _RENDER_CACHE_LOCK:
+            _LEVEL_BADGE_SPRITE_CACHE[bucket] = badge
+        return badge
+
+    def _draw_level_text(self, draw: ImageDraw.Draw, level: int):
+        self._draw_text_element(draw, LEVEL_TEXT_POSITION, "Уровень", "level_label")
+
+        font_key = "level_small" if level >= 100 else "level"
+        font = self.fonts.get(font_key)
+        if not font:
+            self._draw_text_element(draw, LEVEL_NUM_POSITION, str(level), font_key)
+            return
+
+        text = str(level)
+        badge_x, badge_y = LEVEL_BADGE_POSITION
+        text_bbox = draw.textbbox((0, 0), text, font=font)
+        text_width = text_bbox[2] - text_bbox[0]
+        text_height = text_bbox[3] - text_bbox[1]
+        text_x = badge_x + (LEVEL_BADGE_SIZE - text_width) / 2 - text_bbox[0]
+        text_y = badge_y + (LEVEL_BADGE_SIZE - text_height) / 2 - text_bbox[1]
+        draw.text((text_x, text_y), text, font=font, fill=(255, 255, 255))
+
+    @staticmethod
+    def _format_hours(minutes: int) -> str:
+        return format_hours(minutes)
+
+    @staticmethod
+    def _truncate_text(text: str, limit: int) -> str:
+        text = sanitize_display_text(text)
+        if len(text) <= limit:
+            return text
+        return text[:limit - 1].rstrip() + "…"
+
+    def _load_game_header(self, url: str) -> Optional[Image.Image]:
+        if not url:
+            return None
+
+        try:
+            return self._load_resized_url_image("game_header", url, RECENT_HEADER_SIZE)
+        except Exception as e:
+            logging.error(f"Game header load failed: {e}")
+            return None
+
+    def _load_badge_icon(self, url: str) -> Optional[Image.Image]:
+        if not url:
+            return None
+
+        try:
+            return self._load_resized_url_image("badge_icon", url, FEATURED_BADGE_ICON_SIZE)
+        except Exception as e:
+            logging.error(f"Featured badge icon load failed: {e}")
+            return None
+
+    def _draw_featured_badge(self, draw: ImageDraw.Draw):
+        badge = self.profile.featured_badge
+        if not badge:
+            return
+
+        x, y = FEATURED_BADGE_POSITION
+        icon = self._load_badge_icon(badge.icon_url)
+        if icon:
+            self.background.paste(icon, (x, y), icon)
+
+        name = self._truncate_text(badge.name, 27)
+        xp = badge.xp
+        self._draw_text_element(draw, (x + 58, y + 4), name, "badge_name", (245, 245, 248))
+        self._draw_text_element(draw, (x + 58, y + 27), xp, "badge_xp", (205, 205, 215))
+
+    @staticmethod
+    def _format_economy_ban(economy_ban: str) -> str:
+        economy_ban = (economy_ban or "none").lower()
+        if economy_ban == "none":
+            return "нет"
+        if economy_ban == "probation":
+            return "огр."
+        if economy_ban == "banned":
+            return "бан"
+        return economy_ban
+
+    def _build_ban_lines(self, ban_status: BanStatus) -> list[list[tuple[str, Tuple[int, int, int]]]]:
+        vac_bans = ban_status.vac_bans
+        game_bans = ban_status.game_bans
+        economy_ban = ban_status.economy_ban
+        economy_text = self._format_economy_ban(economy_ban)
+        community_banned = ban_status.community_banned
+        profile_ban_text = ban_status.profile_ban_text
+        days_since_last_ban = ban_status.days_since_last_ban
+
+        red = (236, 92, 104)
+        white = (226, 229, 236)
+        separator = (170, 176, 186)
+
+        if vac_bans:
+            vac_text = f"VAC: {vac_bans}"
+            if days_since_last_ban and not game_bans:
+                vac_text += f" ({days_since_last_ban} дн.)"
+            vac_color = red
+        else:
+            vac_text = "VAC: нет"
+            vac_color = white
+
+        if game_bans:
+            game_text = f"Game: {game_bans}"
+            if days_since_last_ban and not vac_bans:
+                game_text += f" ({days_since_last_ban} дн.)"
+            game_color = red
+        else:
+            game_text = "Game: нет"
+            game_color = white
+
+        community_text = f"Community: {'бан' if community_banned else 'нет'}"
+        community_color = red if community_banned else white
+        trade_text = f"Trade: {economy_text}"
+        trade_color = red if economy_text != "нет" else white
+
+        first_line = [(vac_text, vac_color), (", ", separator), (game_text, game_color)]
+        second_line = [(community_text, community_color), (", ", separator), (trade_text, trade_color)]
+        if vac_bans and game_bans and days_since_last_ban:
+            first_line.extend([(", ", separator), (f"посл.: {days_since_last_ban} дн.", red)])
+        if profile_ban_text:
+            second_line.extend([(", ", separator), (profile_ban_text, red)])
+
+        return [first_line, second_line]
+
+    def _draw_ban_status(self, draw: ImageDraw.Draw):
+        ban_status = self.profile.ban_status
+        if not ban_status:
+            return
+
+        ban_lines = self._build_ban_lines(ban_status)
+        y = BAN_STATUS_POSITION[1]
+
+        for index, line in enumerate(ban_lines):
+            self._draw_colored_left_aligned_parts(draw, BAN_STATUS_POSITION[0], y + index * 18, line, "ban_secondary")
+
+    def _draw_games_count(self, draw: ImageDraw.Draw):
+        games_count = self.profile.games_count
+        if not games_count:
+            return
+
+        self._draw_text_element(
+            draw,
+            (BAN_STATUS_POSITION[0], BAN_STATUS_POSITION[1] + 46),
+            f"Игры: {games_count}",
+            "games_count",
+            (150, 158, 170),
+        )
+
+    def _draw_recent_games(self, draw: ImageDraw.Draw):
+        games = self.profile.get_recent_games()
+        total_text = self.profile.recent_total_text
+
+        self._draw_text_element(draw, RECENT_TITLE_POSITION, "Недавняя активность", "recent_title")
+        if total_text:
+            self._draw_right_aligned_text(
+                draw,
+                RECENT_TOTAL_RIGHT,
+                RECENT_TOTAL_POSITION[1],
+                total_text,
+                "recent_total",
+            )
+
+        if not games:
+            self._draw_text_element(
+                draw,
+                (40, RECENT_FIRST_GAME_Y),
+                "Недавно сыгранные игры скрыты или отсутствуют",
+                "recent_meta",
+                (180, 180, 190),
+            )
+            return
+
+        for index, game in enumerate(games):
+            y = RECENT_FIRST_GAME_Y + index * (RECENT_GAME_HEIGHT + RECENT_GAME_GAP)
+            draw.rectangle((58, y - 8, 946, y + RECENT_GAME_HEIGHT), fill=(5, 7, 20, 205))
+
+            header = self._load_game_header(game.header_url)
+            if header:
+                self.background.paste(header, (74, y + 10), header)
+            else:
+                self._draw_game_header_placeholder(draw, (74, y + 10), game.name)
+
+            name = self._truncate_text(game.name, 34)
+            self._draw_text_element(draw, (290, y + 16), name, "recent_game")
+
+            recent_text = game.recent_text or f"за 2 недели: {self._format_hours(game.playtime_2weeks)}"
+            total_text = game.total_text or f"всего: {self._format_hours(game.playtime_forever)}"
+            self._draw_text_element(draw, (290, y + 52), recent_text, "recent_meta", (205, 205, 215))
+            self._draw_text_element(draw, (680, y + 52), total_text, "recent_meta", (205, 205, 215))
+
+    def _draw_game_header_placeholder(self, draw: ImageDraw.Draw, position: Tuple[int, int], game_name: str) -> None:
+        x, y = position
+        width, height = RECENT_HEADER_SIZE
+        draw.rounded_rectangle((x, y, x + width, y + height), radius=4, fill=(18, 22, 38, 235), outline=(55, 65, 90))
+
+        words = [word for word in re.split(r"\W+", game_name.upper()) if word]
+        initials = "".join(word[0] for word in words[:3]) or "?"
+        self._draw_centered_text(draw, (x + width // 2, y + height // 2 - 10), initials, "recent_game", (210, 218, 235))
+
+    def generate_profile(self) -> Image.Image:
+        try:
+            draw = ImageDraw.Draw(self.background)
+
+            self._draw_avatar()
+            self._draw_names(draw)
+            self._draw_status(draw)
+            self._draw_time_created(draw)
+
+            level = self.profile.level
+            if level >= 0:
+                self._draw_level_badge(level)
+                self._draw_level_text(draw, level)
+
+            self._draw_featured_badge(draw)
+            self._draw_ban_status(draw)
+            self._draw_games_count(draw)
+            self._draw_recent_games(draw)
+
+            return self.background
+        except Exception as e:
+            logging.error(f"Profile generation failed: {e}")
+            raise
