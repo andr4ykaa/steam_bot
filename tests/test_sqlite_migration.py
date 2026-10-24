@@ -2,6 +2,7 @@
 
 import datetime as dt
 import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from pathlib import Path
@@ -20,7 +21,9 @@ class LegacyMigrationParserTest(unittest.TestCase):
     def test_reads_every_table_without_mutating_source(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             db = Path(directory) / "old.sqlite3"
-            with sqlite3.connect(db) as conn:
+            # sqlite3.Connection.__exit__ commits but does not close the handle.
+            # Windows refuses to delete the temporary DB until it is closed.
+            with closing(sqlite3.connect(db)) as conn, conn:
                 for table in TABLES:
                     # Minimal legacy fixtures; integration tests validate the full PG schema.
                     if table == "steam_users":

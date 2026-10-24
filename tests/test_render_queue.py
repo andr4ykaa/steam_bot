@@ -144,7 +144,8 @@ class AsyncRenderQueueTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(TimeoutError):
                 await second
         finally:
-            await renderer.close()
+            # Fail fast on a stuck worker rather than hanging CI indefinitely.
+            await asyncio.wait_for(renderer.close(), timeout=1.0)
 
         self.assertEqual(max_active, 1)
 

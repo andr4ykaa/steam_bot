@@ -240,9 +240,11 @@ class ProfileGenerationService:
             if not job.future.done():
                 job.future.cancel()
                 metric_warning("queue.worker_cancelled", input=job.user_input, worker=worker_id)
-                raise
-            metric_warning("queue.render_cancelled", input=job.user_input, worker=worker_id)
-            return
+            else:
+                metric_warning("queue.render_cancelled", input=job.user_input, worker=worker_id)
+            # Cancellation must propagate so close() can join the worker.
+            # Suppressing it when job.future is already done deadlocks shutdown.
+            raise
         except Exception as error:
             await self._queue_stats.increment("failed")
             if not job.future.done():
