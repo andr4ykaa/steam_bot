@@ -48,18 +48,7 @@ Give the bot a **SteamID64**, **custom profile URL/name**, or **Steam Community 
 
 ## Architecture
 
-```mermaid
-flowchart TD
-    T["Telegram · direct / group / inline"] --> H["aiogram handlers & callbacks"]
-    H --> S["Profile generation service"]
-    S --> D["Steam Web API & public Steam HTML"]
-    S <--> C["TTL data cache & asset cache"]
-    S --> Q["Bounded queue & single-flight"]
-    Q --> R["Pillow PNG renderer"]
-    R --> H
-    H <--> P[("PostgreSQL · asyncpg")]
-    S --> P
-```
+![SteamPicBot architecture: request pipeline and data storage](docs/images/architecture.svg)
 
 The bot has **five PostgreSQL tables**: `steam_users`, `telegram_users`, `telegram_chats`, `telegram_profile_history`, and `telegram_context_profile_history`. Tables are created on first startup. Identifiers are used by the application to associate profile history with users; the current schema does not declare foreign-key constraints.
 

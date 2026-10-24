@@ -43,18 +43,7 @@
 
 ## Архитектура
 
-```mermaid
-flowchart TD
-    T["Telegram · личные / группы / inline"] --> H["Обработчики aiogram"]
-    H --> S["Сервис генерации профиля"]
-    S --> D["Steam Web API + публичный HTML"]
-    S <--> C["TTL-кэш + кэш ассетов"]
-    S --> Q["Очередь и single-flight"]
-    Q --> R["PNG-рендерер Pillow"]
-    R --> H
-    H <--> P[("PostgreSQL · asyncpg")]
-    S --> P
-```
+![Архитектура SteamPicBot: обработка запроса и хранение данных](images/architecture.ru.svg)
 
 В БД пять таблиц: `steam_users`, `telegram_users`, `telegram_chats`, `telegram_profile_history` и `telegram_context_profile_history`. Они создаются при первом запуске. Связи по идентификаторам поддерживаются логикой приложения; ограничений `FOREIGN KEY` в текущей схеме нет.
 

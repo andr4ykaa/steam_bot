@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="450" viewBox="0 0 1140 450" role="img" aria-label="SteamPicBot architecture">
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="6.5" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M1 1 L7 4 L1 7 Z" fill="#3B82F6"/>
+    </marker>
+    <marker id="dasharrow" markerWidth="8" markerHeight="8" refX="6.5" refY="4" orient="auto">
+      <path d="M1 1 L7 4 L1 7 Z" fill="#8494AD"/>
+    </marker>
+  </defs>
+  <rect x="1" y="1" width="1138" height="448" rx="20" fill="#F8FAFC" stroke="#DFE6F0" stroke-width="2"/>
+  <text x="34" y="47" fill="#64748B" font-family="Arial, DejaVu Sans, sans-serif" font-size="15" font-weight="700" letter-spacing="1.6">REQUEST → IMAGE</text>
+  <line x1="34" y1="72" x2="1106" y2="72" stroke="#E4EAF2" stroke-width="1"/>
+
+  <g stroke="#8494AD" stroke-width="2" fill="none" stroke-dasharray="5 6" marker-end="url(#dasharrow)">
+    <path d="M291 210 V252 H277 V300"/>
+    <path d="M470 210 V255 H569 V300"/>
+    <path d="M512 210 V235 H862 V300"/>
+  </g>
+
+<line x1="182" y1="153" x2="209" y2="153" stroke="#3B82F6" stroke-width="2.5" marker-end="url(#arrow)"/>
+<line x1="368" y1="153" x2="395" y2="153" stroke="#3B82F6" stroke-width="2.5" marker-end="url(#arrow)"/>
+<line x1="554" y1="153" x2="581" y2="153" stroke="#3B82F6" stroke-width="2.5" marker-end="url(#arrow)"/>
+<line x1="740" y1="153" x2="767" y2="153" stroke="#3B82F6" stroke-width="2.5" marker-end="url(#arrow)"/>
+<line x1="926" y1="153" x2="953" y2="153" stroke="#3B82F6" stroke-width="2.5" marker-end="url(#arrow)"/>
+<g>
+<rect x="34" y="102" width="148" height="108" rx="14" fill="#FFFFFF" stroke="#DCE5F1" stroke-width="2"/>
+<circle cx="59" cy="128" r="14" fill="#EAF2FF"/>
+<text x="59" y="133" text-anchor="middle" fill="#2563EB" font-family="Arial, DejaVu Sans, sans-serif" font-size="14" font-weight="700">1</text>
+<text x="48" y="166" fill="#132239" font-family="Arial, DejaVu Sans, sans-serif" font-size="17" font-weight="700">Telegram</text>
+<text x="48" y="190" fill="#64748B" font-family="Arial, DejaVu Sans, sans-serif" font-size="13">Incoming request</text>
+</g>
+<g>
+<rect x="220" y="102" width="148" height="108" rx="14" fill="#FFFFFF" stroke="#DCE5F1" stroke-width="2"/>
+<circle cx="245" cy="128" r="14" fill="#EAF2FF"/>
+<text x="245" y="133" text-anchor="middle" fill="#2563EB" font-family="Arial, DejaVu Sans, sans-serif" font-size="14" font-weight="700">2</text>
+<text x="234" y="166" fill="#132239" font-family="Arial, DejaVu Sans, sans-serif" font-size="17" font-weight="700">aiogram</text>
+<text x="234" y="190" fill="#64748B" font-family="Arial, DejaVu Sans, sans-serif" font-size="13">Handlers</text>
+</g>
+<g>
+<rect x="406" y="102" width="148" height="108" rx="14" fill="#FFFFFF" stroke="#DCE5F1" stroke-width="2"/>
+<circle cx="431" cy="128" r="14" fill="#EAF2FF"/>
+<text x="431" y="133" text-anchor="middle" fill="#2563EB" font-family="Arial, DejaVu Sans, sans-serif" font-size="14" font-weight="700">3</text>
+<text x="420" y="166" fill="#132239" font-family="Arial, DejaVu Sans, sans-serif" font-size="15" font-weight="700">Profile service</text>
+<text x="420" y="190" fill="#64748B" font-family="Arial, DejaVu Sans, sans-serif" font-size="13">Resolve &amp; fetch</text>
+</g>
+<g>
+<rect x="592" y="102" width="148" height="108" rx="14" fill="#FFFFFF" stroke="#DCE5F1" stroke-width="2"/>
+<circle cx="617" cy="128" r="14" fill="#EAF2FF"/>
+<text x="617" y="133" text-anchor="middle" fill="#2563EB" font-family="Arial, DejaVu Sans, sans-serif" font-size="14" font-weight="700">4</text>
+<text x="606" y="166" fill="#132239" font-family="Arial, DejaVu Sans, sans-serif" font-size="17" font-weight="700">Render queue</text>
+<text x="606" y="190" fill="#64748B" font-family="Arial, DejaVu Sans, sans-serif" font-size="13">Bounded + dedup</text>
+</g>
+<g>
+<rect x="778" y="102" width="148" height="108" rx="14" fill="#FFFFFF" stroke="#DCE5F1" stroke-width="2"/>
+<circle cx="803" cy="128" r="14" fill="#EAF2FF"/>
+<text x="803" y="133" text-anchor="middle" fill="#2563EB" font-family="Arial, DejaVu Sans, sans-serif" font-size="14" font-weight="700">5</text>
+<text x="792" y="166" fill="#132239" font-family="Arial, DejaVu Sans, sans-serif" font-size="17" font-weight="700">Pillow</text>
+<text x="792" y="190" fill="#64748B" font-family="Arial, DejaVu Sans, sans-serif" font-size="13">PNG renderer</text>
+</g>
+<g>
+<rect x="964" y="102" width="148" height="108" rx="14" fill="#FFFFFF" stroke="#DCE5F1" stroke-width="2"/>
+<circle cx="989" cy="128" r="14" fill="#EAF2FF"/>
+<text x="989" y="133" text-anchor="middle" fill="#2563EB" font-family="Arial, DejaVu Sans, sans-serif" font-size="14" font-weight="700">6</text>
+<text x="978" y="166" fill="#132239" font-family="Arial, DejaVu Sans, sans-serif" font-size="17" font-weight="700">Telegram</text>
+<text x="978" y="190" fill="#64748B" font-family="Arial, DejaVu Sans, sans-serif" font-size="13">Image response</text>
+</g>
+<text x="34" y="274" fill="#64748B" font-family="Arial, DejaVu Sans, sans-serif" font-size="15" font-weight="700" letter-spacing="1.6">DATA &amp; STORAGE</text>
+<g>
+<rect x="156" y="300" width="243" height="98" rx="14" fill="#EDF7FF" stroke="#B9DBF9" stroke-width="2"/>
+<text x="174" y="339" fill="#132239" font-family="Arial, DejaVu Sans, sans-serif" font-size="18" font-weight="700">PostgreSQL</text>
+<text x="174" y="369" fill="#52637B" font-family="Arial, DejaVu Sans, sans-serif" font-size="13">User + request history</text>
+</g>
+<g>
+<rect x="448" y="300" width="243" height="98" rx="14" fill="#F0FDF7" stroke="#B9E7D1" stroke-width="2"/>
+<text x="466" y="339" fill="#132239" font-family="Arial, DejaVu Sans, sans-serif" font-size="18" font-weight="700">Steam Web API</text>
+<text x="466" y="369" fill="#52637B" font-family="Arial, DejaVu Sans, sans-serif" font-size="13">Public API &amp; HTML</text>
+</g>
+<g>
+<rect x="740" y="300" width="243" height="98" rx="14" fill="#F5F3FF" stroke="#D4C9FA" stroke-width="2"/>
+<text x="758" y="339" fill="#132239" font-family="Arial, DejaVu Sans, sans-serif" font-size="18" font-weight="700">TTL caches</text>
+<text x="758" y="369" fill="#52637B" font-family="Arial, DejaVu Sans, sans-serif" font-size="13">Profiles + assets</text>
+</g>
+<text x="34" y="433" fill="#718098" font-family="Arial, DejaVu Sans, sans-serif" font-size="13">Steam data availability depends on profile privacy and API restrictions.</text>
+</svg>
