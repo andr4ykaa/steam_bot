@@ -524,6 +524,7 @@ class ProfileRenderer:
         y: int,
         parts: list[tuple[str, Tuple[int, int, int]]],
         font_key: str,
+        max_width: int | None = None,
     ):
         font = self.fonts.get(font_key)
         if not font:
@@ -531,9 +532,17 @@ class ProfileRenderer:
 
         cursor_x = x
         for text, color in parts:
+            if max_width is not None:
+                remaining_width = max_width - (cursor_x - x)
+                text = self._truncate_to_width(draw, text, font, remaining_width)
+            if not text:
+                break
+
             bbox = draw.textbbox((0, 0), text, font=font)
             draw.text((cursor_x - bbox[0], y), text, font=font, fill=color)
             cursor_x += bbox[2] - bbox[0]
+            if max_width is not None and cursor_x - x >= max_width:
+                break
 
     def _draw_status(self, draw: ImageDraw.Draw):
         status = self.profile.online_status
@@ -808,7 +817,8 @@ class ProfileRenderer:
         second_line = [(community_text, community_color), (", ", separator), (trade_text, trade_color)]
         if vac_bans and game_bans and days_since_last_ban:
             first_line.extend([(", ", separator), (f"посл.: {days_since_last_ban} дн.", red)])
-        if profile_ban_text:
+        has_structured_ban = vac_bans or game_bans or community_banned or economy_text != "нет"
+        if profile_ban_text and not has_structured_ban:
             second_line.extend([(", ", separator), (profile_ban_text, red)])
 
         return [first_line, second_line]
@@ -820,9 +830,17 @@ class ProfileRenderer:
 
         ban_lines = self._build_ban_lines(ban_status)
         y = BAN_STATUS_POSITION[1]
+        max_width = BAN_STATUS_RIGHT - BAN_STATUS_POSITION[0]
 
         for index, line in enumerate(ban_lines):
-            self._draw_colored_left_aligned_parts(draw, BAN_STATUS_POSITION[0], y + index * 18, line, "ban_secondary")
+            self._draw_colored_left_aligned_parts(
+                draw,
+                BAN_STATUS_POSITION[0],
+                y + index * 18,
+                line,
+                "ban_secondary",
+                max_width=max_width,
+            )
 
     def _draw_games_count(self, draw: ImageDraw.Draw):
         games_count = self.profile.games_count
