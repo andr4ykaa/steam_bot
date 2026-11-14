@@ -6,6 +6,10 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
 
+from src.steam_logics.safe_transport import (
+    PublicAsyncHTTPTransport,
+    PublicHTTPTransport,
+)
 
 USER_AGENT = "Mozilla/5.0 steam-bot-profile-renderer"
 DEFAULT_TIMEOUT_SECONDS = 10.0
@@ -39,20 +43,24 @@ class SteamRequestError(Exception):
 
 
 def _create_client() -> httpx.Client:
+    limits = httpx.Limits(max_connections=20, max_keepalive_connections=10)
     return httpx.Client(
         headers={"User-Agent": USER_AGENT},
         timeout=httpx.Timeout(DEFAULT_TIMEOUT_SECONDS),
-        limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+        limits=limits,
+        transport=PublicHTTPTransport(limits=limits),
         follow_redirects=False,
         trust_env=False,
     )
 
 
 def _create_async_client() -> httpx.AsyncClient:
+    limits = httpx.Limits(max_connections=20, max_keepalive_connections=10)
     return httpx.AsyncClient(
         headers={"User-Agent": USER_AGENT},
         timeout=httpx.Timeout(DEFAULT_TIMEOUT_SECONDS),
-        limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+        limits=limits,
+        transport=PublicAsyncHTTPTransport(limits=limits),
         follow_redirects=False,
         trust_env=False,
     )

@@ -134,6 +134,13 @@ Database integration tests require **`PG_TEST_DATABASE_URL` pointing to a dedica
 
 GitHub Actions runs the suite on **Python 3.11 and 3.13**, with a disposable PostgreSQL service.
 
+The workflow also runs a real-Pillow resident-memory gate with deterministic
+in-memory images and no network access. Run the same gate locally with:
+
+```bash
+python tests/manual/run_pillow_rss_test.py --iterations 80 --cache-mb 64
+```
+
 ## Migrating from SQLite
 
 The live bot uses PostgreSQL only. SQLite is used solely by the optional one-time migration script for older installations.

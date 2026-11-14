@@ -97,6 +97,13 @@ python -m unittest discover -s tests -p "test_*.py" -v
 
 Для интеграционных тестов необходима переменная `PG_TEST_DATABASE_URL` с адресом **отдельной тестовой базы**, иначе эти тесты пропускаются. Никогда не направляй их на рабочую БД. В GitHub Actions тесты выполняются на Python 3.11 и 3.13 с отдельным PostgreSQL-сервисом.
 
+CI также измеряет RSS реального Pillow-рендеринга на детерминированных
+изображениях в памяти, без сетевых запросов. Локальный запуск:
+
+```powershell
+python tests/manual/run_pillow_rss_test.py --iterations 80 --cache-mb 64
+```
+
 ### Импорт старой SQLite-базы
 
 ```powershell
