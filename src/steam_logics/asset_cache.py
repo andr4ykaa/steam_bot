@@ -12,9 +12,12 @@ from src.config import (
     get_asset_disk_cache_max_mb,
     get_asset_disk_cache_ttl_seconds,
     get_asset_fetch_concurrency,
+    get_asset_max_urls_per_profile,
     get_asset_memory_cache_items,
+    get_asset_memory_cache_max_mb,
 )
 from src.steam_logics.http_client import async_get_bytes
+from src.steam_logics.url_safety import is_allowed_asset_url
 
 
 ASSET_CACHE_DIR = PROJECT_ROOT / ".cache" / "assets"
@@ -32,13 +35,16 @@ class AssetCacheStats:
 class AsyncAssetCache:
     def __init__(self):
         self._memory: OrderedDict[str, bytes] = OrderedDict()
+        self._memory_bytes = 0
         self._locks: dict[str, asyncio.Lock] = {}
         self._lock = asyncio.Lock()
         self._fetch_semaphore = asyncio.Semaphore(get_asset_fetch_concurrency())
         self.stats = AssetCacheStats()
 
     async def get_many(self, urls: list[str]) -> dict[str, bytes]:
-        unique_urls = list(dict.fromkeys(url for url in urls if url))
+        unique_urls = list(dict.fromkeys(url for url in urls if url))[
+            : get_asset_max_urls_per_profile()
+        ]
         if not unique_urls:
             return {}
 
@@ -87,7 +93,9 @@ class AsyncAssetCache:
 
     async def _fetch_with_fallbacks(self, url: str) -> bytes:
         for candidate_url in self._asset_url_candidates(url):
-            content = await async_get_bytes(candidate_url)
+            content = await async_get_bytes(
+                candidate_url, url_validator=is_allowed_asset_url
+            )
             if content:
                 return content
         return b""
@@ -126,14 +134,20 @@ class AsyncAssetCache:
 
     async def _set_memory(self, url: str, content: bytes) -> None:
         max_items = get_asset_memory_cache_items()
-        if max_items <= 0:
+        max_bytes = get_asset_memory_cache_max_mb() * 1024 * 1024
+        if max_items <= 0 or max_bytes <= 0 or len(content) > max_bytes:
             return
 
         async with self._lock:
+            previous = self._memory.get(url)
+            if previous is not None:
+                self._memory_bytes -= len(previous)
             self._memory[url] = content
+            self._memory_bytes += len(content)
             self._memory.move_to_end(url)
-            while len(self._memory) > max_items:
-                self._memory.popitem(last=False)
+            while len(self._memory) > max_items or self._memory_bytes > max_bytes:
+                _, evicted = self._memory.popitem(last=False)
+                self._memory_bytes -= len(evicted)
 
     async def _get_key_lock(self, url: str) -> asyncio.Lock:
         async with self._lock:
@@ -151,17 +165,7 @@ class AsyncAssetCache:
 
     @staticmethod
     def _is_allowed_asset_url(url: str) -> bool:
-        parsed = urllib.parse.urlparse(url)
-        if parsed.scheme != "https" or not parsed.hostname:
-            return False
-        hostname = parsed.hostname.lower().rstrip(".")
-        allowed_suffixes = (
-            "steamstatic.com",
-            "steamusercontent.com",
-            "steamcommunity.com",
-            "akamaihd.net",
-        )
-        return any(hostname == suffix or hostname.endswith(f".{suffix}") for suffix in allowed_suffixes)
+        return is_allowed_asset_url(url)
 
     def _read_disk(self, url: str) -> bytes:
         ttl_seconds = get_asset_disk_cache_ttl_seconds()
@@ -230,6 +234,7 @@ class AsyncAssetCache:
     async def clear_memory(self) -> None:
         async with self._lock:
             self._memory.clear()
+            self._memory_bytes = 0
             self._locks.clear()
 
     def reset_stats(self) -> None:
@@ -238,6 +243,7 @@ class AsyncAssetCache:
     async def snapshot(self) -> dict:
         async with self._lock:
             memory_items = len(self._memory)
+            memory_bytes = self._memory_bytes
 
         disk_items = 0
         disk_bytes = 0
@@ -249,6 +255,7 @@ class AsyncAssetCache:
 
         return {
             "memory_items": memory_items,
+            "memory_bytes": memory_bytes,
             "disk_items": disk_items,
             "disk_bytes": disk_bytes,
             "memory_hits": self.stats.memory_hits,

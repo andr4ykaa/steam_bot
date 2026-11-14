@@ -95,12 +95,28 @@ def get_profile_render_queue_max_size() -> int:
     return get_int_env("PROFILE_RENDER_QUEUE_MAX_SIZE", 100)
 
 
+def get_profile_requests_per_user() -> int:
+    return get_int_env("PROFILE_REQUESTS_PER_USER", 3)
+
+
+def get_inline_background_task_max() -> int:
+    return get_int_env("INLINE_BACKGROUND_TASK_MAX", 100)
+
+
+def get_inline_background_tasks_per_user() -> int:
+    return get_int_env("INLINE_BACKGROUND_TASKS_PER_USER", 3)
+
+
 def get_profile_png_cache_ttl() -> int:
     return get_int_env("PROFILE_PNG_CACHE_TTL", 30, minimum=0)
 
 
 def get_profile_png_cache_max_items() -> int:
     return get_int_env("PROFILE_PNG_CACHE_MAX_ITEMS", 256, minimum=0)
+
+
+def get_profile_png_cache_max_mb() -> int:
+    return get_int_env("PROFILE_PNG_CACHE_MAX_MB", 128, minimum=0)
 
 
 def get_steam_cache_max_items() -> int:
@@ -139,6 +155,14 @@ def get_asset_memory_cache_items() -> int:
     return get_int_env("ASSET_MEMORY_CACHE_ITEMS", 256, minimum=0)
 
 
+def get_asset_memory_cache_max_mb() -> int:
+    return get_int_env("ASSET_MEMORY_CACHE_MAX_MB", 128, minimum=0)
+
+
+def get_asset_max_urls_per_profile() -> int:
+    return get_int_env("ASSET_MAX_URLS_PER_PROFILE", 64)
+
+
 def get_asset_disk_cache_ttl_seconds() -> int:
     return get_int_env("ASSET_DISK_CACHE_TTL_SECONDS", 604800, minimum=0)
 
@@ -153,3 +177,7 @@ def get_asset_fetch_concurrency() -> int:
 
 def get_render_image_cache_items() -> int:
     return get_int_env("RENDER_IMAGE_CACHE_ITEMS", 128, minimum=0)
+
+
+def get_render_image_cache_max_mb() -> int:
+    return get_int_env("RENDER_IMAGE_CACHE_MAX_MB", 256, minimum=0)

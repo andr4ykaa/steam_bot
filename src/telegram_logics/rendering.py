@@ -6,21 +6,33 @@ from aiogram import Bot
 from aiogram.types import BufferedInputFile, Message
 
 from src.database_logics.database import steam_user_repository
-from src.steam_logics.async_profile_service import ProfileGenerationService
+from src.steam_logics.async_profile_service import (
+    ProfileAdmissionError,
+    ProfileGenerationService,
+)
 from src.steam_logics.metrics import metric_warning
 from src.telegram_logics.keyboards import profile_keyboard, recent_profiles_keyboard
 from src.telegram_logics.messages import profile_caption
-from src.telegram_logics.service_notifications import notify_profile_generated, notify_profile_generation_failed
+from src.telegram_logics.service_notifications import (
+    notify_profile_generated,
+    notify_profile_generation_failed,
+)
 from src.telegram_logics.utils import clean_profile_input
 
 
 async def send_recent_profiles(message: Message) -> None:
-    rows = await steam_user_repository.fetch_telegram_recent_profiles(message.from_user.id, limit=5)
+    rows = await steam_user_repository.fetch_telegram_recent_profiles(
+        message.from_user.id, limit=5
+    )
     if not rows:
-        await message.answer("Пока нет последних профилей. Пришли ник или SteamID, и я запомню его здесь.")
+        await message.answer(
+            "Пока нет последних профилей. Пришли ник или SteamID, и я запомню его здесь."
+        )
         return
 
-    await message.answer("Последние 5 профилей:", reply_markup=recent_profiles_keyboard(rows))
+    await message.answer(
+        "Последние 5 профилей:", reply_markup=recent_profiles_keyboard(rows)
+    )
 
 
 async def render_and_send(
@@ -39,14 +51,32 @@ async def render_and_send(
         if status_message:
             await status_message.edit_text("Пришли ник, SteamID или ссылку на профиль.")
         else:
-            await bot.send_message(chat_id, "Пришли ник, SteamID или ссылку на профиль.")
+            await bot.send_message(
+                chat_id, "Пришли ник, SteamID или ссылку на профиль."
+            )
         return
 
     started_at = time.perf_counter()
     try:
-        result = await profile_service.generate_png_bytes(profile_input, steam_api_key, force_refresh=force_refresh)
+        result = await profile_service.generate_png_bytes(
+            profile_input,
+            steam_api_key,
+            force_refresh=force_refresh,
+            requester_key=str(telegram_user_id),
+        )
+    except ProfileAdmissionError:
+        text = (
+            "Слишком много одновременных запросов. Дождись завершения текущих карточек."
+        )
+        if status_message:
+            await status_message.edit_text(text)
+        else:
+            await bot.send_message(chat_id, text)
+        return
     except asyncio.TimeoutError:
-        await notify_profile_generation_failed(bot, telegram_user_id, profile_input, source, asyncio.TimeoutError())
+        await notify_profile_generation_failed(
+            bot, telegram_user_id, profile_input, source, asyncio.TimeoutError()
+        )
         text = "Steam долго отвечает. Попробуй еще раз чуть позже."
         if status_message:
             await status_message.edit_text(text)
@@ -54,7 +84,9 @@ async def render_and_send(
             await bot.send_message(chat_id, text)
         return
     except ValueError as error:
-        await notify_profile_generation_failed(bot, telegram_user_id, profile_input, source, error)
+        await notify_profile_generation_failed(
+            bot, telegram_user_id, profile_input, source, error
+        )
         text = f"Не нашел профиль: <code>{html.escape(profile_input)}</code>\n{html.escape(str(error))}"
         if status_message:
             await status_message.edit_text(text)
@@ -62,8 +94,12 @@ async def render_and_send(
             await bot.send_message(chat_id, text)
         return
     except Exception as error:
-        metric_warning("telegram.render_failed", input=profile_input, error=type(error).__name__)
-        await notify_profile_generation_failed(bot, telegram_user_id, profile_input, source, error)
+        metric_warning(
+            "telegram.render_failed", input=profile_input, error=type(error).__name__
+        )
+        await notify_profile_generation_failed(
+            bot, telegram_user_id, profile_input, source, error
+        )
         text = "Не смог собрать профиль. Ошибку залогировал, будем чинить."
         if status_message:
             await status_message.edit_text(text)
@@ -97,7 +133,9 @@ async def render_and_send(
         display_name=result.steam_api.get_personaname(),
         elapsed_seconds=elapsed,
         source=source,
-        is_new_profile=bool(getattr(result.steam_api, "_is_new_database_profile", False)),
+        is_new_profile=bool(
+            getattr(result.steam_api, "_is_new_database_profile", False)
+        ),
     )
 
     if status_message:

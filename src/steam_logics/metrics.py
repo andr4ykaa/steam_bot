@@ -11,15 +11,26 @@ logger.propagate = False
 
 if not logger.handlers:
     handler = logging.StreamHandler()
-    handler.setFormatter(logging.Formatter("%(asctime)s[%(levelname)s] %(message)s", "%d.%m.%Y %H:%M:%S"))
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s[%(levelname)s] %(message)s", "%d.%m.%Y %H:%M:%S")
+    )
     logger.addHandler(handler)
 
 
 def _format_fields(fields: dict) -> str:
-    cleaned = {key: value for key, value in fields.items() if value is not None and value != ""}
+    cleaned = {
+        key: value for key, value in fields.items() if value is not None and value != ""
+    }
     if not cleaned:
         return ""
-    return " " + " ".join(f"{key}={value}" for key, value in cleaned.items())
+    return " " + " ".join(
+        f"{_sanitize_log_value(key)}={_sanitize_log_value(value)}"
+        for key, value in cleaned.items()
+    )
+
+
+def _sanitize_log_value(value) -> str:
+    return str(value).replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t")
 
 
 def metric_info(event: str, **fields) -> None:
@@ -41,7 +52,12 @@ def timer(stage: str, **fields):
         yield
     except Exception as error:
         elapsed_ms = int((time.perf_counter() - started_at) * 1000)
-        metric_fatal(f"{stage}.failed", elapsed_ms=elapsed_ms, error=type(error).__name__, **fields)
+        metric_fatal(
+            f"{stage}.failed",
+            elapsed_ms=elapsed_ms,
+            error=type(error).__name__,
+            **fields,
+        )
         raise
     else:
         elapsed_ms = int((time.perf_counter() - started_at) * 1000)
@@ -55,7 +71,12 @@ async def async_timer(stage: str, **fields):
         yield
     except Exception as error:
         elapsed_ms = int((time.perf_counter() - started_at) * 1000)
-        metric_fatal(f"{stage}.failed", elapsed_ms=elapsed_ms, error=type(error).__name__, **fields)
+        metric_fatal(
+            f"{stage}.failed",
+            elapsed_ms=elapsed_ms,
+            error=type(error).__name__,
+            **fields,
+        )
         raise
     else:
         elapsed_ms = int((time.perf_counter() - started_at) * 1000)

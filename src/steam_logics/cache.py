@@ -17,11 +17,20 @@ logger = logging.getLogger(__name__)
 class _CacheEntry(Generic[T]):
     value: T
     expires_at: float
+    weight: int = 0
 
 
 class AsyncTTLCache:
-    def __init__(self, max_entries: int = 1024):
+    def __init__(
+        self,
+        max_entries: int = 1024,
+        max_weight: int | None = None,
+        weight_func: Callable[[T], int] | None = None,
+    ):
         self.max_entries = max_entries
+        self.max_weight = max_weight
+        self._weight_func = weight_func
+        self._weight = 0
         self._entries: OrderedDict[str, _CacheEntry] = OrderedDict()
         self._locks: dict[str, asyncio.Lock] = {}
         self._lock = asyncio.Lock()
@@ -44,12 +53,34 @@ class AsyncTTLCache:
         if ttl_seconds <= 0 or self.max_entries <= 0:
             return
 
+        weight = self._entry_weight(value)
+        if self.max_weight is not None and weight > self.max_weight:
+            return
+
         async with self._lock:
             self._prune_expired_unlocked()
-            self._entries[key] = _CacheEntry(value=value, expires_at=time.monotonic() + ttl_seconds)
+            previous = self._entries.pop(key, None)
+            if previous is not None:
+                self._weight -= previous.weight
+            self._entries[key] = _CacheEntry(
+                value=value,
+                expires_at=time.monotonic() + ttl_seconds,
+                weight=weight,
+            )
+            self._weight += weight
             self._entries.move_to_end(key)
-            while len(self._entries) > self.max_entries:
-                self._entries.popitem(last=False)
+            while len(self._entries) > self.max_entries or (
+                self.max_weight is not None and self._weight > self.max_weight
+            ):
+                _, evicted = self._entries.popitem(last=False)
+                self._weight -= evicted.weight
+
+    def _entry_weight(self, value: T) -> int:
+        if self.max_weight is None:
+            return 0
+        if self._weight_func is None:
+            raise RuntimeError("weight_func is required when max_weight is configured")
+        return max(0, int(self._weight_func(value)))
 
     async def get_or_set(self, key: str, ttl_seconds: int, factory: Callable[[], Awaitable[T]]) -> T:
         if ttl_seconds <= 0:
@@ -83,6 +114,7 @@ class AsyncTTLCache:
 
         if entry:
             self._entries.pop(key, None)
+            self._weight -= entry.weight
 
         return None, False
 
@@ -90,7 +122,9 @@ class AsyncTTLCache:
         now = time.monotonic()
         expired = [key for key, entry in self._entries.items() if entry.expires_at <= now]
         for key in expired:
-            self._entries.pop(key, None)
+            entry = self._entries.pop(key, None)
+            if entry is not None:
+                self._weight -= entry.weight
 
     async def _get_key_lock(self, key: str) -> asyncio.Lock:
         async with self._lock:
@@ -110,13 +144,16 @@ class AsyncTTLCache:
     async def clear(self) -> None:
         async with self._lock:
             self._entries.clear()
+            self._weight = 0
             self._locks.clear()
             self.hits = 0
             self.misses = 0
 
     async def invalidate(self, key: str) -> None:
         async with self._lock:
-            self._entries.pop(key, None)
+            entry = self._entries.pop(key, None)
+            if entry is not None:
+                self._weight -= entry.weight
 
     async def snapshot(self) -> dict:
         async with self._lock:
@@ -124,6 +161,8 @@ class AsyncTTLCache:
 
             return {
                 "size": len(self._entries),
+                "weight": self._weight,
+                "max_weight": self.max_weight,
                 "locks": len(self._locks),
                 "hits": self.hits,
                 "misses": self.misses,

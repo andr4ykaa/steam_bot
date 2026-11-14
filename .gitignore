@@ -15,3 +15,4 @@ src/steam_logics/profile_*.png
 src/steam_logics/hollow_circles_larger.png
 *.sqlite3
 *.sqlite3-*
+*.exe
