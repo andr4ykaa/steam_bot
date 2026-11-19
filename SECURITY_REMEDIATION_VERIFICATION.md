@@ -25,7 +25,7 @@ This is a **local P1 remediation pass**, not production certification. A release
 | SEC-009 log injection | Confirmed Low | **Remediated locally**: CR/LF/tab escaped in metric fields | Privacy/retention policy remains operational work |
 | SEC-010 supply/release | Hardening | **Substantially improved locally**: hash-locked production and audit dependencies, SoupSieve >=4, `pip-audit` CI, immutable action SHAs, Dependabot, CODEOWNERS, SECURITY policy, and release path gate | SBOM, container image digest and repository branch protection remain open |
 | SEC-011 privacy | Hardening | Open | Retention, full erasure and backups need production policy |
-| SEC-012 deployment | Not verified | **Improved locally**: Docker uses a separate `steam_bot_app` runtime role with explicit `NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION` restrictions | Production manifest and effective production privileges remain unverified |
+| SEC-012 deployment | Not verified | **Improved locally**: Docker preserves the legacy `steam_bot` bootstrap role and uses a separate `steam_bot_app` runtime role with explicit `NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION` restrictions; CI exercises an old-volume upgrade | Production manifest and effective production privileges remain unverified |
 
 ## Risk classification clarification
 

@@ -77,3 +77,12 @@ jobs:
 
       - name: Audit locked dependencies
         run: python -m pip_audit -r requirements.lock --disable-pip --strict
+
+  postgres-volume-upgrade:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Test legacy PostgreSQL volume upgrade
+        run: bash tests/integration/run_postgres_volume_upgrade_test.sh

@@ -3,18 +3,20 @@ services:
     image: postgres:17-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_USER: steam_bot_admin
+      # Keep the legacy bootstrap role so existing volumes remain upgradeable.
+      # The bot itself connects only as POSTGRES_APP_USER.
+      POSTGRES_USER: steam_bot
       POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?Set POSTGRES_ADMIN_PASSWORD in .env}
       POSTGRES_DB: steam_bot
       POSTGRES_APP_USER: steam_bot_app
       POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD in .env}
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - steam_postgres_data:/var/lib/postgresql/data
       - ./docker/postgres/01-create-app-role.sh:/docker-entrypoint-initdb.d/01-create-app-role.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U steam_bot_admin -d steam_bot"]
+      test: ["CMD-SHELL", "pg_isready -U steam_bot -d steam_bot"]
       interval: 5s
       timeout: 5s
       retries: 10

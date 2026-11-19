@@ -115,13 +115,16 @@ Choose **one** option:
 - **Docker:** `docker compose up -d postgres` — launches a local database on `127.0.0.1:5432` using the credentials above.
 - **Existing PostgreSQL server:** create a `steam_bot` database and a user with permission to create tables, then put the correct username, password, host and **port** in `DATABASE_URL`. You don't need Docker.
 
-The Docker setup creates `steam_bot_admin` as the cluster administrator and a
-separate `steam_bot_app` runtime role without superuser, database-creation or
-role-creation privileges. The bot must use only the runtime role.
+The Docker setup keeps `steam_bot` as the bootstrap administrator for backward
+compatibility and creates a separate `steam_bot_app` runtime role without
+superuser, database-creation or role-creation privileges. The bot must use only
+the runtime role.
 
 If the Docker volume was created by an older version, init scripts will not run
-again automatically. After adding the two new password variables to `.env`, run
-the role migration once and then update `DATABASE_URL`:
+again automatically. Rename the old `POSTGRES_PASSWORD` variable to
+`POSTGRES_ADMIN_PASSWORD` **without changing its value**, add a new
+`POSTGRES_APP_PASSWORD`, and run the role migration once before updating
+`DATABASE_URL`:
 
 ```bash
 docker compose up -d postgres

@@ -15,10 +15,11 @@ class ReleaseHardeningTest(unittest.TestCase):
             ROOT / "docker" / "postgres" / "01-create-app-role.sh"
         ).read_text(encoding="utf-8")
 
-        self.assertIn("POSTGRES_USER: steam_bot_admin", compose)
+        self.assertIn("POSTGRES_USER: steam_bot", compose)
         self.assertIn("POSTGRES_APP_USER: steam_bot_app", compose)
+        self.assertNotIn("steam_bot_admin", compose)
         self.assertIn("postgresql://steam_bot_app:", env_example)
-        self.assertNotIn("postgresql://steam_bot_admin:", env_example)
+        self.assertNotIn("postgresql://steam_bot:", env_example)
         for attribute in (
             "NOSUPERUSER",
             "NOCREATEDB",
@@ -38,6 +39,7 @@ class ReleaseHardeningTest(unittest.TestCase):
         self.assertTrue(all(re.fullmatch(r"[0-9a-f]{40}", ref) for ref in action_refs))
         self.assertIn("--require-hashes -r requirements.lock", workflow)
         self.assertIn("python -m pip_audit -r requirements.lock", workflow)
+        self.assertIn("run_postgres_volume_upgrade_test.sh", workflow)
 
     def test_vulnerable_soupsieve_range_cannot_be_resolved(self) -> None:
         direct_requirements = (ROOT / "requirements.txt").read_text(encoding="utf-8")
