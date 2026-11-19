@@ -1,7 +1,7 @@
 # SteamPicBot — security test results
 
 Initial run: 2026-10-26
-Last revalidated: 2026-11-14
+Last revalidated: 2026-11-19
 Python: 3.14.7
 Baseline commit: `b2e8e346df5bfbbff5ce81f50836b216743a85df` plus local remediation changes
 
@@ -9,17 +9,17 @@ Baseline commit: `b2e8e346df5bfbbff5ce81f50836b216743a85df` plus local remediati
 
 ```text
 python -m unittest discover -s tests -p "test_*.py" -v
-Ran 68 tests in 0.983s
+Ran 75 tests in 1.247s
 OK (skipped=4)
 ```
 
 The four skips are the existing disposable-PostgreSQL integration cases guarded by `PG_TEST_DATABASE_URL`. No production database was contacted.
 
-The 68 discovered tests include the three release-safety cases and six DNS/IP-pinning cases.
+The 75 discovered tests include redirect, release-hardening and DNS/IP-pinning regressions.
 
 ```text
 .\.venv\Scripts\python.exe scripts\build_release.py --check-only
-Release path check passed for 380 tracked files
+Release path check passed for 405 tracked files
 ```
 
 ```text
@@ -46,10 +46,10 @@ These are deterministic mock-renderer admission tests. They do not represent rea
 
 ```text
 python tests/manual/run_pillow_rss_test.py --iterations 80 --cache-mb 64
-baseline RSS: 44.56 MiB
-peak RSS: 105.66 MiB
-peak growth: 61.11 MiB
-final growth: 60.99 MiB
+baseline RSS: 49.48 MiB
+peak RSS: 110.25 MiB
+peak growth: 60.77 MiB
+final growth: 60.38 MiB
 cache image bytes: 65,640,000
 passed: true
 ```
@@ -57,3 +57,14 @@ passed: true
 This gate uses deterministic in-memory PNGs and the real renderer/Pillow decode,
 resize and composite paths. It performs no network or database access. It is a
 bounded native-memory measurement, not a claim about production traffic.
+
+## Dependency and deployment hardening
+
+```text
+python -m pip_audit -r requirements.lock --disable-pip --strict
+No known vulnerabilities found
+```
+
+The production dependency graph is hash-locked and resolves SoupSieve 4.1.2.
+GitHub Actions are referenced by full commit SHA. Docker Compose validation also
+passes with separate `steam_bot_admin` and restricted `steam_bot_app` roles.

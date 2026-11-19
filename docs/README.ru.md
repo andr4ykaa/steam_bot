@@ -56,7 +56,7 @@ git clone https://github.com/andr4ykaa/steam_bot.git
 cd steam_bot
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
+python -m pip install --require-hashes -r requirements.lock
 Copy-Item .env.example .env
 ```
 
@@ -67,8 +67,9 @@ STEAM_API_KEY=your_steam_key
 TELEGRAM_BOT_TOKEN=your_telegram_token
 TELEGRAM_SERVICE_CHAT_ID=
 
-POSTGRES_PASSWORD=change_this_password
-DATABASE_URL=postgresql://steam_bot:change_this_password@127.0.0.1:5432/steam_bot
+POSTGRES_ADMIN_PASSWORD=change_this_admin_password
+POSTGRES_APP_PASSWORD=change_this_app_password
+DATABASE_URL=postgresql://steam_bot_app:change_this_app_password@127.0.0.1:5432/steam_bot
 POSTGRES_POOL_MAX_SIZE=10
 ```
 
@@ -80,6 +81,20 @@ POSTGRES_POOL_MAX_SIZE=10
 
 - **Docker:** `docker compose up -d postgres` — создаст локальный сервер на `127.0.0.1:5432`.
 - **Уже установленный PostgreSQL:** создай отдельную БД `steam_bot` и пользователя с правами на создание таблиц, затем укажи параметры подключения и реальный порт в `DATABASE_URL`. Docker не нужен.
+
+Docker создаёт администратора кластера `steam_bot_admin` и отдельную runtime-роль
+`steam_bot_app` без прав суперпользователя, создания БД и ролей. Бот должен
+подключаться только как `steam_bot_app`.
+
+Если Docker volume был создан старой версией, init-скрипт повторно автоматически
+не запустится. Добавь новые переменные паролей в `.env`, один раз выполни:
+
+```powershell
+docker compose up -d postgres
+docker compose exec postgres sh /docker-entrypoint-initdb.d/01-create-app-role.sh
+```
+
+После этого замени `DATABASE_URL` на подключение через `steam_bot_app`.
 
 Если порт `5432` уже занят, не запускай на нём второй сервер. Используй существующий PostgreSQL или измени проброс порта в `compose.yaml`.
 
@@ -96,6 +111,10 @@ python -m unittest discover -s tests -p "test_*.py" -v
 ```
 
 Для интеграционных тестов необходима переменная `PG_TEST_DATABASE_URL` с адресом **отдельной тестовой базы**, иначе эти тесты пропускаются. Никогда не направляй их на рабочую БД. В GitHub Actions тесты выполняются на Python 3.11 и 3.13 с отдельным PostgreSQL-сервисом.
+
+CI устанавливает зависимости из `requirements.lock` с проверкой SHA-256-хешей и
+запускает `pip-audit`. Диапазоны прямых зависимостей редактируются в
+`requirements.txt`, после чего lock-файл нужно пересоздать через `pip-compile`.
 
 CI также измеряет RSS реального Pillow-рендеринга на детерминированных
 изображениях в памяти, без сетевых запросов. Локальный запуск:

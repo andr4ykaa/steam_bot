@@ -119,12 +119,100 @@ class HttpDefenseDepthTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(content, {})
 
+    async def test_same_origin_steam_profile_redirect_is_allowed(self) -> None:
+        numeric = "https://steamcommunity.com/profiles/76561198000000000/?l=russian"
+        vanity = "https://steamcommunity.com/id/example/?l=russian"
+        requested: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requested.append(str(request.url))
+            if str(request.url) == numeric:
+                return httpx.Response(
+                    302,
+                    headers={"Location": "/id/example/?l=russian"},
+                    request=request,
+                )
+            if str(request.url) == vanity:
+                return httpx.Response(200, text="<html>profile</html>", request=request)
+            return httpx.Response(404, request=request)
+
+        http_client._async_client = httpx.AsyncClient(
+            transport=httpx.MockTransport(handler),
+            follow_redirects=False,
+            trust_env=False,
+        )
+
+        content = await http_client.async_get_text(numeric, raise_errors=True)
+
+        self.assertEqual(content, "<html>profile</html>")
+        self.assertEqual(requested, [numeric, vanity])
+
+    async def test_text_redirect_to_another_origin_is_rejected(self) -> None:
+        initial = "https://steamcommunity.com/profiles/76561198000000000/"
+        forbidden = "https://example.com/redirected"
+        requested: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requested.append(str(request.url))
+            return httpx.Response(
+                302,
+                headers={"Location": forbidden},
+                request=request,
+            )
+
+        http_client._async_client = httpx.AsyncClient(
+            transport=httpx.MockTransport(handler),
+            follow_redirects=False,
+            trust_env=False,
+        )
+
+        with self.assertLogs(level="ERROR"):
+            content = await http_client.async_get_text(initial)
+
+        self.assertEqual(content, "")
+        self.assertEqual(requested, [initial])
+
     def test_default_http_client_does_not_inherit_proxy_environment(self) -> None:
         client = http_client._create_client()
         try:
             self.assertFalse(client._trust_env)
         finally:
             client.close()
+
+
+class SyncHttpRedirectTest(unittest.TestCase):
+    def tearDown(self) -> None:
+        http_client.close_http_client()
+
+    def test_same_origin_json_redirect_is_allowed(self) -> None:
+        initial = "https://api.steampowered.com/start?key=secret"
+        redirected = "https://api.steampowered.com/final"
+        requested: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requested.append(str(request.url))
+            if str(request.url) == initial:
+                return httpx.Response(
+                    307, headers={"Location": "/final"}, request=request
+                )
+            if str(request.url) == redirected:
+                return httpx.Response(200, json={"ok": True}, request=request)
+            return httpx.Response(404, request=request)
+
+        http_client._client = httpx.Client(
+            transport=httpx.MockTransport(handler),
+            follow_redirects=False,
+            trust_env=False,
+        )
+
+        content = http_client.get_json(
+            "https://api.steampowered.com/start",
+            params={"key": "secret"},
+            raise_errors=True,
+        )
+
+        self.assertEqual(content, {"ok": True})
+        self.assertEqual(requested, [initial, redirected])
 
 
 class CachedImageDefenseTest(unittest.TestCase):

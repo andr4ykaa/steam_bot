@@ -94,6 +94,14 @@ def _safe_url(url: str) -> str:
     )
 
 
+def _request_url(url: str, params: dict[str, Any] | None) -> str:
+    """Build a request URL without deleting a query already present in *url*."""
+
+    if params is None:
+        return str(httpx.URL(url))
+    return str(httpx.URL(url, params=params))
+
+
 def _build_request_error(kind: str, url: str, error: Exception) -> SteamRequestError:
     response = getattr(error, "response", None)
     status = getattr(response, "status_code", None)
@@ -159,11 +167,17 @@ def get_json(
     url: str, params: dict[str, Any] | None = None, raise_errors: bool = False
 ) -> dict:
     try:
-        content = _get_limited_content(url, params=params, max_bytes=MAX_TEXT_BYTES)
+        content = _get_limited_content(
+            url,
+            params=params,
+            max_bytes=MAX_TEXT_BYTES,
+            url_validator=_same_origin_validator(url),
+            max_redirects=MAX_REDIRECTS,
+        )
         return httpx.Response(200, content=content).json()
     except (httpx.HTTPError, ValueError) as e:
         _handle_request_error(
-            "JSON", str(httpx.URL(url, params=params or {})), e, raise_errors
+            "JSON", _request_url(url, params), e, raise_errors
         )
         return {}
 
@@ -172,11 +186,17 @@ def get_text(
     url: str, params: dict[str, Any] | None = None, raise_errors: bool = False
 ) -> str:
     try:
-        content = _get_limited_content(url, params=params, max_bytes=MAX_TEXT_BYTES)
+        content = _get_limited_content(
+            url,
+            params=params,
+            max_bytes=MAX_TEXT_BYTES,
+            url_validator=_same_origin_validator(url),
+            max_redirects=MAX_REDIRECTS,
+        )
         return content.decode("utf-8", errors="replace")
     except (httpx.HTTPError, ValueError) as e:
         _handle_request_error(
-            "text", str(httpx.URL(url, params=params or {})), e, raise_errors
+            "text", _request_url(url, params), e, raise_errors
         )
         return ""
 
@@ -199,7 +219,7 @@ def get_bytes(
         )
     except (httpx.HTTPError, ValueError) as e:
         _handle_request_error(
-            "bytes", str(httpx.URL(url, params=params or {})), e, raise_errors
+            "bytes", _request_url(url, params), e, raise_errors
         )
         return b""
 
@@ -209,12 +229,16 @@ async def async_get_json(
 ) -> dict:
     try:
         content = await _async_get_limited_content(
-            url, params=params, max_bytes=MAX_TEXT_BYTES
+            url,
+            params=params,
+            max_bytes=MAX_TEXT_BYTES,
+            url_validator=_same_origin_validator(url),
+            max_redirects=MAX_REDIRECTS,
         )
         return httpx.Response(200, content=content).json()
     except (httpx.HTTPError, ValueError) as e:
         _handle_request_error(
-            "async JSON", str(httpx.URL(url, params=params or {})), e, raise_errors
+            "async JSON", _request_url(url, params), e, raise_errors
         )
         return {}
 
@@ -224,12 +248,16 @@ async def async_get_text(
 ) -> str:
     try:
         content = await _async_get_limited_content(
-            url, params=params, max_bytes=MAX_TEXT_BYTES
+            url,
+            params=params,
+            max_bytes=MAX_TEXT_BYTES,
+            url_validator=_same_origin_validator(url),
+            max_redirects=MAX_REDIRECTS,
         )
         return content.decode("utf-8", errors="replace")
     except (httpx.HTTPError, ValueError) as e:
         _handle_request_error(
-            "async text", str(httpx.URL(url, params=params or {})), e, raise_errors
+            "async text", _request_url(url, params), e, raise_errors
         )
         return ""
 
@@ -252,7 +280,7 @@ async def async_get_bytes(
         )
     except (httpx.HTTPError, ValueError) as e:
         _handle_request_error(
-            "async bytes", str(httpx.URL(url, params=params or {})), e, raise_errors
+            "async bytes", _request_url(url, params), e, raise_errors
         )
         return b""
 
@@ -260,6 +288,27 @@ async def async_get_bytes(
 def _validated_url(url: str, validator: Callable[[str], bool] | None) -> None:
     if validator is not None and not validator(url):
         raise ValueError(f"URL failed the security policy: {_safe_url(url)}")
+
+
+def _same_origin_validator(initial_url: str) -> Callable[[str], bool]:
+    """Allow HTTPS redirects only within the request's original origin."""
+
+    def origin(url: str) -> tuple[str, str, int] | None:
+        try:
+            parsed = urlsplit(url)
+            port = parsed.port
+        except ValueError:
+            return None
+        if parsed.scheme.lower() != "https" or not parsed.hostname:
+            return None
+        if parsed.username is not None or parsed.password is not None:
+            return None
+        return (parsed.scheme.lower(), parsed.hostname.lower(), port or 443)
+
+    expected_origin = origin(initial_url)
+    return lambda candidate_url: (
+        expected_origin is not None and origin(candidate_url) == expected_origin
+    )
 
 
 def _redirect_target(response: httpx.Response, current_url: str) -> str | None:
@@ -279,7 +328,7 @@ def _get_limited_content(
     url_validator: Callable[[str], bool] | None = None,
     max_redirects: int = 0,
 ) -> bytes:
-    current_url = str(httpx.URL(url, params=params or {}))
+    current_url = _request_url(url, params)
     for redirect_count in range(max_redirects + 1):
         _validated_url(current_url, url_validator)
         with _get_client().stream(
@@ -315,7 +364,7 @@ async def _async_get_limited_content(
     url_validator: Callable[[str], bool] | None = None,
     max_redirects: int = 0,
 ) -> bytes:
-    current_url = str(httpx.URL(url, params=params or {}))
+    current_url = _request_url(url, params)
     for redirect_count in range(max_redirects + 1):
         _validated_url(current_url, url_validator)
         async with _get_async_client().stream(

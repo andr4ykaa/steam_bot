@@ -88,7 +88,7 @@ python -m venv .venv
 Activate the environment (`source .venv/bin/activate` on Linux/macOS, or `.venv\Scripts\Activate.ps1` in PowerShell), then:
 
 ```bash
-python -m pip install -r requirements.txt
+python -m pip install --require-hashes -r requirements.lock
 ```
 
 **2. Configure**
@@ -100,8 +100,9 @@ STEAM_API_KEY=your_steam_key
 TELEGRAM_BOT_TOKEN=your_telegram_token
 TELEGRAM_SERVICE_CHAT_ID=
 
-POSTGRES_PASSWORD=change_this_password
-DATABASE_URL=postgresql://steam_bot:change_this_password@127.0.0.1:5432/steam_bot
+POSTGRES_ADMIN_PASSWORD=change_this_admin_password
+POSTGRES_APP_PASSWORD=change_this_app_password
+DATABASE_URL=postgresql://steam_bot_app:change_this_app_password@127.0.0.1:5432/steam_bot
 POSTGRES_POOL_MAX_SIZE=10
 ```
 
@@ -113,6 +114,19 @@ Choose **one** option:
 
 - **Docker:** `docker compose up -d postgres` — launches a local database on `127.0.0.1:5432` using the credentials above.
 - **Existing PostgreSQL server:** create a `steam_bot` database and a user with permission to create tables, then put the correct username, password, host and **port** in `DATABASE_URL`. You don't need Docker.
+
+The Docker setup creates `steam_bot_admin` as the cluster administrator and a
+separate `steam_bot_app` runtime role without superuser, database-creation or
+role-creation privileges. The bot must use only the runtime role.
+
+If the Docker volume was created by an older version, init scripts will not run
+again automatically. After adding the two new password variables to `.env`, run
+the role migration once and then update `DATABASE_URL`:
+
+```bash
+docker compose up -d postgres
+docker compose exec postgres sh /docker-entrypoint-initdb.d/01-create-app-role.sh
+```
 
 > If PostgreSQL is already running on port 5432 (for example, another local PostgreSQL version), use that server with the correct URL or change the published port in `compose.yaml`. Don't run both on the same host port.
 
@@ -133,6 +147,9 @@ python -m unittest discover -s tests -p "test_*.py" -v
 Database integration tests require **`PG_TEST_DATABASE_URL` pointing to a dedicated test database**. Without it, those tests are skipped. Do **not** set it to your production `DATABASE_URL`.
 
 GitHub Actions runs the suite on **Python 3.11 and 3.13**, with a disposable PostgreSQL service.
+CI installs the hash-locked `requirements.lock` file and audits it with
+`pip-audit`. Edit direct dependency ranges in `requirements.txt`, then regenerate
+the lock with `pip-compile --generate-hashes --output-file=requirements.lock requirements.txt`.
 
 The workflow also runs a real-Pillow resident-memory gate with deterministic
 in-memory images and no network access. Run the same gate locally with:
