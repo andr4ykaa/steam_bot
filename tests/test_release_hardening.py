@@ -28,6 +28,8 @@ class ReleaseHardeningTest(unittest.TestCase):
             "NOREPLICATION",
         ):
             self.assertIn(attribute, role_script)
+        self.assertIn("ALTER TABLE %I.%I OWNER TO %I", role_script)
+        self.assertIn("ALTER SEQUENCE %I.%I OWNER TO %I", role_script)
 
     def test_workflow_uses_immutable_actions_and_locked_dependencies(self) -> None:
         workflow = (

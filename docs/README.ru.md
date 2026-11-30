@@ -97,6 +97,10 @@ docker compose exec postgres sh /docker-entrypoint-initdb.d/01-create-app-role.s
 ```
 
 После этого замени `DATABASE_URL` на подключение через `steam_bot_app`.
+Миграция передаёт `steam_bot_app` ownership существующих таблиц, индексов и
+связанных последовательностей SteamPicBot, потому что startup репозитория
+выполняет идемпотентные изменения схемы. Посторонние таблицы в `public` скрипт
+не изменяет.
 
 Если порт `5432` уже занят, не запускай на нём второй сервер. Используй существующий PostgreSQL или измени проброс порта в `compose.yaml`.
 

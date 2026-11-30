@@ -31,6 +31,47 @@ SELECT format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), :'app_us
 \gexec
 SELECT format('GRANT USAGE, CREATE ON SCHEMA public TO %I', :'app_user')
 \gexec
+
+-- Runtime startup performs idempotent ALTER TABLE and CREATE INDEX statements.
+-- Transfer only SteamPicBot objects; unrelated tables in public keep their owner.
+WITH app_table(table_name) AS (
+  VALUES
+    ('steam_users'),
+    ('telegram_profile_history'),
+    ('telegram_context_profile_history'),
+    ('telegram_users'),
+    ('telegram_chats')
+)
+SELECT format('ALTER TABLE %I.%I OWNER TO %I', 'public', table_name, :'app_user')
+FROM app_table
+WHERE to_regclass(format('%I.%I', 'public', table_name)) IS NOT NULL
+\gexec
+
+-- Cover SERIAL/IDENTITY sequences owned by the application tables, if a legacy
+-- or future schema contains any. Index ownership follows table ownership.
+WITH app_table(table_name) AS (
+  VALUES
+    ('steam_users'),
+    ('telegram_profile_history'),
+    ('telegram_context_profile_history'),
+    ('telegram_users'),
+    ('telegram_chats')
+)
+SELECT DISTINCT format(
+  'ALTER SEQUENCE %I.%I OWNER TO %I', sequence_ns.nspname, sequence.relname, :'app_user'
+)
+FROM app_table
+JOIN pg_class application_table
+  ON application_table.oid = to_regclass(format('%I.%I', 'public', app_table.table_name))
+JOIN pg_depend dependency
+  ON dependency.refobjid = application_table.oid
+ AND dependency.deptype IN ('a', 'i')
+JOIN pg_class sequence
+  ON sequence.oid = dependency.objid
+ AND sequence.relkind = 'S'
+JOIN pg_namespace sequence_ns ON sequence_ns.oid = sequence.relnamespace
+\gexec
+
 SELECT format(
   'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO %I',
   :'app_user'

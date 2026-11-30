@@ -9,7 +9,7 @@ Baseline commit: `b2e8e346df5bfbbff5ce81f50836b216743a85df` plus local remediati
 
 ```text
 python -m unittest discover -s tests -p "test_*.py" -v
-Ran 75 tests in 1.151s
+Ran 75 tests in 1.554s
 OK (skipped=4)
 ```
 
@@ -19,7 +19,7 @@ The 75 discovered tests include redirect, release-hardening and DNS/IP-pinning r
 
 ```text
 .\.venv\Scripts\python.exe scripts\build_release.py --check-only
-Release path check passed for 407 tracked files
+Release path check passed for 408 tracked files
 ```
 
 ```text
@@ -69,5 +69,7 @@ The production dependency graph is hash-locked and resolves SoupSieve 4.1.2.
 GitHub Actions are referenced by full commit SHA. Docker Compose validation also
 passes with the backward-compatible `steam_bot` bootstrap role and restricted
 `steam_bot_app` runtime role. CI also recreates a legacy PostgreSQL volume,
-upgrades it with the current Compose definition, verifies the legacy table is
-preserved, connects as `steam_bot_app`, and confirms it cannot create roles.
+creates the real schema through `SteamUserRepository.initialize()` as
+`steam_bot`, upgrades it with the current Compose definition, verifies table,
+index and owned-sequence ownership, then runs the same initializer successfully
+as `steam_bot_app` and confirms that role still cannot create roles.

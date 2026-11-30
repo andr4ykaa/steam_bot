@@ -5,6 +5,8 @@ services:
       POSTGRES_USER: steam_bot
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set test POSTGRES_PASSWORD}
       POSTGRES_DB: steam_bot
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - steam_postgres_data:/var/lib/postgresql/data
     healthcheck:

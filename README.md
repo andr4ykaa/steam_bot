@@ -131,6 +131,10 @@ docker compose up -d postgres
 docker compose exec postgres sh /docker-entrypoint-initdb.d/01-create-app-role.sh
 ```
 
+The migration transfers ownership of SteamPicBot's existing tables, indexes and
+owned sequences to `steam_bot_app`, because repository startup performs
+idempotent schema migrations. It does not change unrelated tables in `public`.
+
 > If PostgreSQL is already running on port 5432 (for example, another local PostgreSQL version), use that server with the correct URL or change the published port in `compose.yaml`. Don't run both on the same host port.
 
 **4. Start the bot**
