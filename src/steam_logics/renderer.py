@@ -58,6 +58,27 @@ FONT_PATH = str(FONTS_DIR / "NotoSans-Medium.ttf")
 ARIAL_FONT_PATH = str(FONTS_DIR / "Arial-Regular.ttf")
 LEVELS_DIR = FONTS_DIR / "levels"
 
+FALLBACK_FONT_CANDIDATES = (
+    # Windows
+    Path("C:/Windows/Fonts/himalaya.ttf"),
+    Path("C:/Windows/Fonts/seguisym.ttf"),
+    Path("C:/Windows/Fonts/msyh.ttc"),
+    Path("C:/Windows/Fonts/msgothic.ttc"),
+    # Common Linux Noto/DejaVu locations
+    Path("/usr/share/fonts/truetype/noto/NotoSansTibetan-Regular.ttf"),
+    Path("/usr/share/fonts/truetype/noto/NotoSansMath-Regular.ttf"),
+    Path("/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf"),
+    Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+    Path("/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf"),
+    Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+    # macOS
+    Path("/System/Library/Fonts/Apple Symbols.ttf"),
+    Path("/System/Library/Fonts/PingFang.ttc"),
+)
+FALLBACK_FONT_PATHS = tuple(
+    str(path) for path in FALLBACK_FONT_CANDIDATES if path.is_file()
+)
+
 BACKGROUND_PATH = str(FONTS_DIR / "background.png")
 EMOTICONS_DIR = FONTS_DIR / "emoticons"
 FLAGS_DIR = FONTS_DIR / "flags"
@@ -91,6 +112,7 @@ _LEVEL_BADGE_SPRITE_CACHE: dict[int, Image.Image] = {}
 _RENDER_IMAGE_CACHE: OrderedDict[tuple, Image.Image] = OrderedDict()
 _RENDER_IMAGE_CACHE_BYTES = 0
 _RENDER_CACHE_LOCK = threading.RLock()
+_GLYPH_SUPPORT_CACHE: dict[tuple[int, str], bool] = {}
 
 MAX_IMAGE_PIXELS = 25_000_000
 MAX_IMAGE_DIMENSION = 8192
@@ -109,6 +131,105 @@ def _get_font(path: str, size: int) -> ImageFont.FreeTypeFont:
     with _RENDER_CACHE_LOCK:
         _FONT_CACHE[key] = font
     return font
+
+
+def _font_supports_character(
+    font: ImageFont.FreeTypeFont, character: str
+) -> bool:
+    if character in {"\n", "\r", "\t", "\u200d"} or character.isspace():
+        return True
+
+    key = (id(font), character)
+    with _RENDER_CACHE_LOCK:
+        cached = _GLYPH_SUPPORT_CACHE.get(key)
+        if cached is not None:
+            return cached
+
+    try:
+        glyph = bytes(font.getmask(character))
+        missing = bytes(font.getmask("\U0010ffff"))
+        supported = glyph != missing
+    except (OSError, ValueError):
+        supported = False
+
+    with _RENDER_CACHE_LOCK:
+        _GLYPH_SUPPORT_CACHE[key] = supported
+    return supported
+
+
+def _fallback_fonts(size: int) -> tuple[ImageFont.FreeTypeFont, ...]:
+    fonts = []
+    for path in FALLBACK_FONT_PATHS:
+        try:
+            fonts.append(_get_font(path, size))
+        except OSError:
+            continue
+    return tuple(fonts)
+
+
+def _font_for_character(
+    primary: ImageFont.FreeTypeFont, character: str
+) -> ImageFont.FreeTypeFont:
+    if _font_supports_character(primary, character):
+        return primary
+    for fallback in _fallback_fonts(primary.size):
+        if _font_supports_character(fallback, character):
+            return fallback
+    return primary
+
+
+def _font_runs(
+    text: str, primary: ImageFont.FreeTypeFont
+) -> list[tuple[str, ImageFont.FreeTypeFont]]:
+    runs: list[tuple[str, ImageFont.FreeTypeFont]] = []
+    for character in text:
+        font = _font_for_character(primary, character)
+        if runs and runs[-1][1] is font:
+            runs[-1] = (runs[-1][0] + character, font)
+        else:
+            runs.append((character, font))
+    return runs
+
+
+def _fallback_text_width(
+    draw: ImageDraw.Draw, text: str, primary: ImageFont.FreeTypeFont
+) -> int:
+    lines = text.split("\n")
+    return round(
+        max(
+            (
+                sum(
+                    draw.textlength(run, font=font)
+                    for run, font in _font_runs(line, primary)
+                )
+                for line in lines
+            ),
+            default=0,
+        )
+    )
+
+
+def _draw_text_with_fallback(
+    draw: ImageDraw.Draw,
+    position: Tuple[int, int],
+    text: str,
+    primary: ImageFont.FreeTypeFont,
+    fill: Tuple[int, int, int],
+) -> None:
+    lines = text.split("\n")
+    line_height = primary.size + 4
+    for line_index, line in enumerate(lines):
+        cursor_x = float(position[0])
+        y = position[1] + line_index * line_height
+        for run, font in _font_runs(line, primary):
+            draw.text((cursor_x, y), run, font=font, fill=fill)
+            cursor_x += draw.textlength(run, font=font)
+
+
+def _sanitize_render_text(value: str) -> str:
+    return "\n".join(
+        sanitize_display_text(line) for line in str(value or "").split("\n")
+    )
 
 
 def _get_cached_image(key: tuple) -> Optional[Image.Image]:
@@ -479,11 +600,14 @@ class ProfileRenderer:
         font_key: str,
         color: Tuple[int, int, int] = (255, 255, 255),
     ):
+        text = _sanitize_render_text(text)
         if not text:
             return
 
         try:
-            draw.text(position, text, font=self.fonts[font_key], fill=color)
+            _draw_text_with_fallback(
+                draw, position, text, self.fonts[font_key], color
+            )
         except KeyError:
             logging.error(f"Font {font_key} not found")
         except Exception as e:
@@ -506,9 +630,11 @@ class ProfileRenderer:
             self._draw_text_element(draw, (right, y), text, font_key, color)
             return
 
-        text_bbox = draw.textbbox((0, 0), text, font=font)
-        text_width = text_bbox[2] - text_bbox[0]
-        draw.text((right - text_width - text_bbox[0], y), text, font=font, fill=color)
+        text = sanitize_display_text(text)
+        text_width = self._text_width(draw, text, font)
+        _draw_text_with_fallback(
+            draw, (right - text_width, y), text, font, color
+        )
 
     def _draw_centered_text(
         self,
@@ -522,22 +648,23 @@ class ProfileRenderer:
         if not font or not text:
             return
 
-        bbox = draw.textbbox((0, 0), text, font=font)
-        width = bbox[2] - bbox[0]
+        text = sanitize_display_text(text)
+        width = self._text_width(draw, text, font)
+        bbox = draw.textbbox((0, 0), "Ag", font=font)
         height = bbox[3] - bbox[1]
-        draw.text(
-            (center[0] - width // 2 - bbox[0], center[1] - height // 2 - bbox[1]),
+        _draw_text_with_fallback(
+            draw,
+            (center[0] - width // 2, center[1] - height // 2 - bbox[1]),
             text,
-            font=font,
-            fill=color,
+            font,
+            color,
         )
 
-    @staticmethod
     def _text_width(
+        self,
         draw: ImageDraw.Draw, text: str, font: ImageFont.FreeTypeFont
     ) -> int:
-        bbox = draw.textbbox((0, 0), text, font=font)
-        return bbox[2] - bbox[0]
+        return _fallback_text_width(draw, text, font)
 
     def _truncate_to_width(
         self,
@@ -588,7 +715,7 @@ class ProfileRenderer:
                 break
 
         fitted_text = self._truncate_to_width(draw, text, font, max_width)
-        draw.text(position, fitted_text, font=font, fill=color)
+        _draw_text_with_fallback(draw, position, fitted_text, font, color)
 
     def _draw_colored_right_aligned_parts(
         self,
@@ -605,15 +732,14 @@ class ProfileRenderer:
         widths = []
         total_width = 0
         for text, _color in parts:
-            bbox = draw.textbbox((0, 0), text, font=font)
-            width = bbox[2] - bbox[0]
-            widths.append((bbox, width))
+            width = self._text_width(draw, text, font)
+            widths.append(width)
             total_width += width
 
         x = right - total_width
         for index, (text, color) in enumerate(parts):
-            bbox, width = widths[index]
-            draw.text((x - bbox[0], y), text, font=font, fill=color)
+            width = widths[index]
+            _draw_text_with_fallback(draw, (x, y), text, font, color)
             x += width
 
     def _draw_colored_left_aligned_parts(
@@ -637,9 +763,8 @@ class ProfileRenderer:
             if not text:
                 break
 
-            bbox = draw.textbbox((0, 0), text, font=font)
-            draw.text((cursor_x - bbox[0], y), text, font=font, fill=color)
-            cursor_x += bbox[2] - bbox[0]
+            _draw_text_with_fallback(draw, (cursor_x, y), text, font, color)
+            cursor_x += self._text_width(draw, text, font)
             if max_width is not None and cursor_x - x >= max_width:
                 break
 
@@ -734,7 +859,9 @@ class ProfileRenderer:
             text = self._truncate_to_width(draw, text, font, max_x - x)
             if not text:
                 break
-            draw.text((x, baseline_y), text, font=font, fill=(205, 210, 220))
+            _draw_text_with_fallback(
+                draw, (x, baseline_y), text, font, (205, 210, 220)
+            )
             x += self._text_width(draw, text, font) + PROFILE_SUMMARY_GAP
             if x >= max_x:
                 break

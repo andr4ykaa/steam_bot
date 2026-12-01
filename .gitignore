@@ -9,6 +9,7 @@ __pycache__/
 src/database_logics/*.sqlite3
 src/database_logics/*.sqlite3-*
 src/generated/
+artifacts/
 experiments/steam_logics/
 src/steam_logics/avatar_*.jpg
 src/steam_logics/profile_*.png
