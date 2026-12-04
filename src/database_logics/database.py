@@ -237,6 +237,16 @@ DELETE FROM telegram_context_profile_history
 WHERE telegram_user_id = $1;
 """
 
+DELETE_TELEGRAM_USER_SQL = """
+DELETE FROM telegram_users
+WHERE telegram_user_id = $1;
+"""
+
+DELETE_TELEGRAM_CHAT_SQL = """
+DELETE FROM telegram_chats
+WHERE chat_id = $1;
+"""
+
 
 # Additional indexes for the "recent profiles" queries.
 CREATE_INDEXES_SQL = (
@@ -518,6 +528,87 @@ class SteamUserRepository:
                 deleted_a = await connection.execute(DELETE_TELEGRAM_PROFILE_HISTORY_SQL, telegram_user_id)
                 deleted_b = await connection.execute(DELETE_TELEGRAM_CONTEXT_PROFILE_HISTORY_SQL, telegram_user_id)
         return int(deleted_a.rsplit(" ", 1)[-1]) + int(deleted_b.rsplit(" ", 1)[-1])
+
+    async def delete_telegram_account_data(self, telegram_user_id: int) -> int:
+        if not telegram_user_id:
+            return 0
+        pool = await self._get_pool()
+        async with pool.acquire() as connection:
+            async with connection.transaction():
+                results = (
+                    await connection.execute(
+                        DELETE_TELEGRAM_PROFILE_HISTORY_SQL, telegram_user_id
+                    ),
+                    await connection.execute(
+                        DELETE_TELEGRAM_CONTEXT_PROFILE_HISTORY_SQL,
+                        telegram_user_id,
+                    ),
+                    await connection.execute(
+                        DELETE_TELEGRAM_USER_SQL, telegram_user_id
+                    ),
+                    # Older installations may have stored private chats as rows.
+                    await connection.execute(
+                        DELETE_TELEGRAM_CHAT_SQL, telegram_user_id
+                    ),
+                )
+        return sum(int(result.rsplit(" ", 1)[-1]) for result in results)
+
+    async def delete_telegram_chat(self, chat_id: int) -> int:
+        if not chat_id:
+            return 0
+        pool = await self._get_pool()
+        async with pool.acquire() as connection:
+            result = await connection.execute(DELETE_TELEGRAM_CHAT_SQL, chat_id)
+        return int(result.rsplit(" ", 1)[-1])
+
+    async def cleanup_expired_data(
+        self,
+        *,
+        history_retention_days: int,
+        identity_retention_days: int,
+        steam_profile_retention_days: int,
+    ) -> dict[str, int]:
+        pool = await self._get_pool()
+        async with pool.acquire() as connection:
+            async with connection.transaction():
+                results = {
+                    "profile_history": await connection.execute(
+                        "DELETE FROM telegram_profile_history "
+                        "WHERE last_requested_at < NOW() - ($1 * INTERVAL '1 day')",
+                        history_retention_days,
+                    ),
+                    "context_history": await connection.execute(
+                        "DELETE FROM telegram_context_profile_history "
+                        "WHERE last_requested_at < NOW() - ($1 * INTERVAL '1 day')",
+                        history_retention_days,
+                    ),
+                    "telegram_users": await connection.execute(
+                        "DELETE FROM telegram_users "
+                        "WHERE last_seen_at < NOW() - ($1 * INTERVAL '1 day')",
+                        identity_retention_days,
+                    ),
+                    "telegram_chats": await connection.execute(
+                        "DELETE FROM telegram_chats "
+                        "WHERE last_seen_at < NOW() - ($1 * INTERVAL '1 day')",
+                        identity_retention_days,
+                    ),
+                    "steam_users": await connection.execute(
+                        "DELETE FROM steam_users s "
+                        "WHERE s.last_seen_at < NOW() - ($1 * INTERVAL '1 day') "
+                        "AND NOT EXISTS ("
+                        "SELECT 1 FROM telegram_profile_history h "
+                        "WHERE h.steam_id = s.steam_id"
+                        ") AND NOT EXISTS ("
+                        "SELECT 1 FROM telegram_context_profile_history h "
+                        "WHERE h.steam_id = s.steam_id"
+                        ")",
+                        steam_profile_retention_days,
+                    ),
+                }
+        return {
+            name: int(result.rsplit(" ", 1)[-1])
+            for name, result in results.items()
+        }
 
     async def fetch_steam_created_timestamp(self, steam_id: str) -> int | None:
         if not steam_id:

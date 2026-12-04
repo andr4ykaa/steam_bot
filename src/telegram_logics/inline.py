@@ -14,19 +14,29 @@ from aiogram.types import (
 )
 
 from src.database_logics.database import steam_user_repository
-from src.steam_logics.async_profile_service import ProfileGenerationService
+from src.steam_logics.async_profile_service import (
+    ProfileAdmissionError,
+    ProfileGenerationService,
+)
 from src.steam_logics.metrics import metric_info, metric_warning
 from src.telegram_logics.background_tasks import inline_background_tasks
 from src.telegram_logics.inline_state import remember_inline_input
-from src.telegram_logics.keyboards import inline_generate_keyboard, inline_generating_keyboard, profile_keyboard
+from src.telegram_logics.keyboards import (
+    inline_generate_keyboard,
+    inline_generating_keyboard,
+    profile_keyboard,
+)
 from src.telegram_logics.messages import profile_caption
-from src.telegram_logics.service_notifications import notify_profile_generated, notify_profile_generation_failed
+from src.telegram_logics.rendering import admission_error_text
+from src.telegram_logics.service_notifications import (
+    notify_profile_generated,
+    notify_profile_generation_failed,
+)
 from src.telegram_logics.utils import (
     can_generate_from_inline_query,
     clean_inline_profile_input,
     clean_profile_input,
 )
-
 
 router = Router()
 
@@ -35,7 +45,9 @@ router = Router()
 async def handle_inline_query(inline_query: InlineQuery) -> None:
     query_raw = clean_profile_input(inline_query.query)
     query_text = query_raw.lower()
-    rows = await steam_user_repository.fetch_telegram_recent_profiles(inline_query.from_user.id, limit=5)
+    rows = await steam_user_repository.fetch_telegram_recent_profiles(
+        inline_query.from_user.id, limit=5
+    )
     metric_info(
         "telegram.inline_query",
         user_id=inline_query.from_user.id,
@@ -70,7 +82,9 @@ async def handle_inline_query(inline_query: InlineQuery) -> None:
     for row in rows[:5]:
         steam_id = row.get("steam_id", "")
         display_name = row.get("display_name") or row.get("profile_input") or steam_id
-        caption = f"<b>{html.escape(display_name)}</b>\nSteamID: <code>{steam_id}</code>"
+        caption = (
+            f"<b>{html.escape(display_name)}</b>\nSteamID: <code>{steam_id}</code>"
+        )
         result_id = f"recent:{steam_id}"
 
         if row.get("photo_file_id"):
@@ -116,7 +130,9 @@ async def handle_inline_query(inline_query: InlineQuery) -> None:
             switch_pm_parameter="profile",
         )
     except TelegramBadRequest as error:
-        metric_warning("telegram.inline_query_answer_failed", error=type(error).__name__)
+        metric_warning(
+            "telegram.inline_query_answer_failed", error=type(error).__name__
+        )
 
 
 @router.chosen_inline_result()
@@ -134,10 +150,18 @@ async def handle_chosen_inline_result(
         has_inline_message_id=bool(chosen_result.inline_message_id),
     )
     if chosen_result.result_id.startswith("generate:"):
-        inline_background_tasks.create(
-            _handle_inline_generate_choice(chosen_result, bot, profile_service, steam_api_key),
-            name=f"inline-profile-{chosen_result.from_user.id}",
+        task = inline_background_tasks.create(
+            _handle_inline_generate_choice(
+                chosen_result, bot, profile_service, steam_api_key
+            ),
+            name="inline-profile",
+            admission_key=str(chosen_result.from_user.id),
         )
+        if task is None and chosen_result.inline_message_id:
+            await bot.edit_message_text(
+                inline_message_id=chosen_result.inline_message_id,
+                text="Слишком много одновременных запросов. Попробуй чуть позже.",
+            )
         return
 
     if not chosen_result.result_id.startswith("recent:"):
@@ -172,7 +196,11 @@ async def _handle_inline_generate_choice(
             steam_api_key=steam_api_key,
         )
     except Exception as error:
-        metric_warning("telegram.inline_generate_task_failed", input=profile_input, error=type(error).__name__)
+        metric_warning(
+            "telegram.inline_generate_task_failed",
+            input=profile_input,
+            error=type(error).__name__,
+        )
 
 
 async def generate_inline_profile(
@@ -186,7 +214,9 @@ async def generate_inline_profile(
     force_refresh: bool = False,
 ) -> None:
     if not inline_message_id:
-        metric_warning("telegram.inline_generate_missing_message_id", input=profile_input)
+        metric_warning(
+            "telegram.inline_generate_missing_message_id", input=profile_input
+        )
         return
 
     try:
@@ -196,14 +226,41 @@ async def generate_inline_profile(
             reply_markup=inline_generating_keyboard(),
         )
     except TelegramBadRequest as error:
-        metric_warning("telegram.inline_initial_edit_failed", input=profile_input, error=type(error).__name__)
+        metric_warning(
+            "telegram.inline_initial_edit_failed",
+            input=profile_input,
+            error=type(error).__name__,
+        )
 
     started_at = time.perf_counter()
     try:
-        result = await profile_service.generate_png_bytes(profile_input, steam_api_key, force_refresh=force_refresh)
+        result = await profile_service.generate_png_bytes(
+            profile_input,
+            steam_api_key,
+            force_refresh=force_refresh,
+            requester_key=f"user:{telegram_user_id}",
+            context_key=(
+                f"inline:{chat_instance}"
+                if chat_instance
+                else f"inline-user:{telegram_user_id}"
+            ),
+        )
+    except ProfileAdmissionError as error:
+        metric_warning("telegram.inline_generate_rejected", input=profile_input)
+        await bot.edit_message_text(
+            inline_message_id=inline_message_id,
+            text=admission_error_text(error),
+        )
+        return
     except Exception as error:
-        metric_warning("telegram.inline_generate_failed", input=profile_input, error=type(error).__name__)
-        await notify_profile_generation_failed(bot, telegram_user_id, profile_input, "inline_generate", error)
+        metric_warning(
+            "telegram.inline_generate_failed",
+            input=profile_input,
+            error=type(error).__name__,
+        )
+        await notify_profile_generation_failed(
+            bot, telegram_user_id, profile_input, "inline_generate", error
+        )
         if inline_message_id:
             await bot.edit_message_text(
                 inline_message_id=inline_message_id,
@@ -216,7 +273,9 @@ async def generate_inline_profile(
     try:
         upload_message = await bot.send_photo(
             chat_id=telegram_user_id,
-            photo=BufferedInputFile(result.png_bytes, filename=f"{result.steam_id}.png"),
+            photo=BufferedInputFile(
+                result.png_bytes, filename=f"{result.steam_id}.png"
+            ),
             caption="Готовлю inline-карточку...",
             disable_notification=True,
         )
@@ -231,10 +290,17 @@ async def generate_inline_profile(
             )
         return
 
-    photo_file_id = upload_message.photo[-1].file_id if upload_message and upload_message.photo else ""
+    photo_file_id = (
+        upload_message.photo[-1].file_id
+        if upload_message and upload_message.photo
+        else ""
+    )
     if not photo_file_id:
         if inline_message_id:
-            await bot.edit_message_text(inline_message_id=inline_message_id, text="Telegram не вернул photo_file_id.")
+            await bot.edit_message_text(
+                inline_message_id=inline_message_id,
+                text="Telegram не вернул photo_file_id.",
+            )
         return
 
     if inline_message_id:
@@ -248,7 +314,11 @@ async def generate_inline_profile(
                 reply_markup=profile_keyboard(result.steam_id),
             )
         except TelegramBadRequest as error:
-            metric_warning("telegram.inline_edit_media_failed", input=profile_input, error=type(error).__name__)
+            metric_warning(
+                "telegram.inline_edit_media_failed",
+                input=profile_input,
+                error=type(error).__name__,
+            )
             await bot.edit_message_text(
                 inline_message_id=inline_message_id,
                 text=f"Карточка готова, но Telegram не дал заменить inline-сообщение: {html.escape(str(error))}",
@@ -285,5 +355,7 @@ async def generate_inline_profile(
         display_name=result.steam_api.get_personaname(),
         elapsed_seconds=elapsed,
         source="inline_generate",
-        is_new_profile=bool(getattr(result.steam_api, "_is_new_database_profile", False)),
+        is_new_profile=bool(
+            getattr(result.steam_api, "_is_new_database_profile", False)
+        ),
     )

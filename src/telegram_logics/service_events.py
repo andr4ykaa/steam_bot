@@ -5,7 +5,6 @@ from aiogram.types import ChatMemberUpdated
 from src.database_logics.database import steam_user_repository
 from src.telegram_logics.service_notifications import notify_new_group
 
-
 router = Router()
 
 
@@ -16,6 +15,9 @@ async def handle_bot_chat_member_update(event: ChatMemberUpdated) -> None:
         return
 
     new_status = event.new_chat_member.status
+    if new_status in {"left", "kicked"}:
+        await steam_user_repository.delete_telegram_chat(chat.id)
+        return
     if new_status not in {"member", "administrator"}:
         return
 

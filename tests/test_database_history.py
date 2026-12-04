@@ -55,6 +55,78 @@ class DatabaseHistoryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.repository.fetch_telegram_recent_profiles(self.user_id), [])
         self.assertEqual(await self.repository.fetch_telegram_context_recent_profiles(self.user_id, "chat-a"), [])
 
+    async def test_delete_account_removes_identity_and_both_histories(self) -> None:
+        await self.repository.upsert_telegram_user(self.user_id, username="sample")
+        await self.repository.upsert_telegram_profile_history(
+            self.user_id, self.steam_id, source="test"
+        )
+        await self.repository.upsert_telegram_context_profile_history(
+            self.user_id, "chat-a", self.steam_id, source="inline"
+        )
+
+        self.assertEqual(
+            await self.repository.delete_telegram_account_data(self.user_id), 3
+        )
+        pool = await self.repository._get_pool()
+        async with pool.acquire() as connection:
+            user_count = await connection.fetchval(
+                "SELECT count(*) FROM telegram_users WHERE telegram_user_id = $1",
+                self.user_id,
+            )
+        self.assertEqual(user_count, 0)
+        self.assertEqual(
+            await self.repository.fetch_telegram_recent_profiles(self.user_id), []
+        )
+
+    async def test_retention_cleanup_removes_expired_rows(self) -> None:
+        await self.repository.upsert_telegram_user(self.user_id, username="sample")
+        await self.repository.upsert_telegram_chat(self.chat_id, "group", "Testing")
+        await self.repository.upsert_telegram_profile_history(
+            self.user_id, self.steam_id, source="test"
+        )
+        await self.repository.upsert_telegram_context_profile_history(
+            self.user_id, "chat-a", self.steam_id, source="inline"
+        )
+        await self.repository.upsert_seen_user(self.steam_id, 1_700_000_000)
+        pool = await self.repository._get_pool()
+        async with pool.acquire() as connection:
+            for table in (
+                "telegram_profile_history",
+                "telegram_context_profile_history",
+            ):
+                await connection.execute(
+                    f"UPDATE {table} SET last_requested_at = NOW() - INTERVAL '10 days' "
+                    "WHERE telegram_user_id = $1",
+                    self.user_id,
+                )
+            await connection.execute(
+                "UPDATE telegram_users SET last_seen_at = NOW() - INTERVAL '10 days' "
+                "WHERE telegram_user_id = $1",
+                self.user_id,
+            )
+            await connection.execute(
+                "UPDATE telegram_chats SET last_seen_at = NOW() - INTERVAL '10 days' "
+                "WHERE chat_id = $1",
+                self.chat_id,
+            )
+            await connection.execute(
+                "UPDATE steam_users SET last_seen_at = NOW() - INTERVAL '10 days' "
+                "WHERE steam_id = $1",
+                self.steam_id,
+            )
+
+        deleted = await self.repository.cleanup_expired_data(
+            history_retention_days=1,
+            identity_retention_days=1,
+            steam_profile_retention_days=1,
+        )
+
+        self.assertEqual(deleted["profile_history"], 1)
+        self.assertEqual(deleted["context_history"], 1)
+        self.assertEqual(deleted["telegram_users"], 1)
+        self.assertEqual(deleted["telegram_chats"], 1)
+        self.assertEqual(deleted["steam_users"], 1)
+
     async def test_concurrent_requests_increment_history_atomically(self) -> None:
         await asyncio.gather(*[
             self.repository.upsert_telegram_profile_history(self.user_id, self.steam_id, source="test")

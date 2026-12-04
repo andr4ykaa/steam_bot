@@ -3,11 +3,13 @@ import unicodedata
 
 
 def sanitize_display_text(value: str) -> str:
-    """Remove non-rendering control/tag code points without breaking emoji ZWJ sequences."""
+    """Remove unsafe/non-rendering code points without breaking emoji ZWJ sequences."""
     return "".join(
         character
         for character in str(value or "")
         if not 0xE0000 <= ord(character) <= 0xE007F
+        and not 0xFE00 <= ord(character) <= 0xFE0F
+        and not 0xE0100 <= ord(character) <= 0xE01EF
         and unicodedata.category(character) not in {"Cc", "Cs"}
     )
 

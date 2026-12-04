@@ -1,0 +1,213 @@
+{
+  "schema_version": "1.0",
+  "project": "SteamPicBot",
+  "audit_date": "2026-10-25",
+  "audited_commit": "b2e8e346df5bfbbff5ce81f50836b216743a85df",
+  "repository": "https://github.com/andr4ykaa/steam_bot",
+  "release_verdict": "CONDITIONAL PASS",
+  "security_score": 62,
+  "scope_note": "Static and local dynamic analysis of the audited GitHub main branch. Repository visibility is not assumed. PostgreSQL via asyncpg is the live application database; SQLite is used only by the optional one-time legacy migration path. No Daybreak systems, accounts, APIs, endpoints, or data were accessed. No real Steam or Telegram credentials were used.",
+  "local_only_observations": [
+    {
+      "title": "Ignored local development files contain credential-shaped values",
+      "present_in_audited_commit": false,
+      "disposition": "Not a GitHub finding. Keep local .env files private and rotate values only if this workstation copy crossed an untrusted boundary."
+    },
+    {
+      "title": "Ignored legacy SQLite and generated images exist in the local workspace",
+      "present_in_audited_commit": false,
+      "disposition": "Not a runtime-database or GitHub finding. PostgreSQL is the live database; the SQLite file is relevant only to the documented one-time migration path."
+    }
+  ],
+  "findings": [
+    {
+      "id": "SEC-003",
+      "title": "Asset URL allowlisting is not re-applied to HTTP redirect targets",
+      "severity": "Medium",
+      "confidence": "High",
+      "status": "CONFIRMED",
+      "cwe": ["CWE-918"],
+      "cvss": {"version": "3.1", "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N", "score": 5.9},
+      "files": [
+        {"path": "src/steam_logics/http_client.py", "lines": [39, 52]},
+        {"path": "src/steam_logics/asset_cache.py", "lines": [49, 88, 153]},
+        {"path": "tests/test_security_regressions.py", "lines": [27]},
+        {"path": "tests/test_security_stage2.py", "lines": [45, 115]}
+      ],
+      "evidence": "MockTransport PoCs showed that both a direct redirect and an allowlisted multi-hop chain can reach mocked link-local/loopback HTTP URLs and return bytes. A separate configuration regression confirmed that the default client inherits proxy environment variables. No real internal address was contacted.",
+      "exploitability": "The invariant violation is confirmed. End-to-end exploitation by a normal Telegram user is CONDITIONAL because the ordinary route does not prove user control over a Valve CDN redirect. Proxy environment variables are also honored by default.",
+      "impact": {"confidentiality": "High (conditional)", "integrity": "Low", "availability": "Low"},
+      "recommendation": "Disable automatic redirects and validate every hop: HTTPS, exact host allowlist, permitted port, no userinfo, DNS resolution to public addresses, and a small redirect cap. Do not forward API keys across host changes; set trust_env=False unless an explicit trusted proxy is required.",
+      "regression_test": "test_asset_redirect_target_is_revalidated_before_following"
+    },
+    {
+      "id": "SEC-004",
+      "title": "Inline background tasks and requester admission are not bounded per user",
+      "severity": "Medium",
+      "confidence": "High",
+      "status": "CONFIRMED",
+      "cwe": ["CWE-400", "CWE-770"],
+      "cvss": {"version": "3.1", "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H", "score": 7.5, "temporal_note": "Rated Medium because Telegram and the global render queue provide meaningful upstream/global limits."},
+      "files": [
+        {"path": "src/telegram_logics/background_tasks.py", "lines": [10, 15, 54]},
+        {"path": "src/telegram_logics/inline.py", "lines": [137]},
+        {"path": "src/config.py", "lines": [95]},
+        {"path": "tests/test_security_regressions.py", "lines": [126]},
+        {"path": "tests/test_security_stage2.py", "lines": [207]}
+      ],
+      "evidence": "A controlled local load simulation created 500 simultaneous background tasks. With 500 unique inputs, concurrency 3, queue 100, a 5-second queue timeout and a 250-ms mock render, 160 requests completed and 340 timed out; p95 latency was 11.5 seconds. The process did not crash, limits held, and no tasks lingered. Repeating one identical input caused only one render through single-flight. The remaining gap is admission before/around the queue and lack of requester identity/fairness.",
+      "exploitability": "A Telegram user can request many distinct profiles and occupy shared queue capacity. Exact platform throttling and production throughput are NOT VERIFIED.",
+      "impact": {"confidentiality": "None", "integrity": "None", "availability": "High"},
+      "recommendation": "Add per-user and per-chat token buckets, per-user concurrency caps, a hard background-task admission limit, fair scheduling, bounded retry budgets and observable rejection metrics.",
+      "regression_test": "test_inline_background_registry_has_a_hard_admission_limit; tests/manual/run_dos_simulation.py"
+    },
+    {
+      "id": "SEC-005",
+      "title": "Image safety check permits extreme dimensions and does not cover every cached path",
+      "severity": "Medium",
+      "confidence": "High",
+      "status": "CONFIRMED",
+      "cwe": ["CWE-400", "CWE-770"],
+      "cvss": {"version": "3.1", "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H", "score": 5.9},
+      "files": [
+        {"path": "src/steam_logics/renderer.py", "lines": [288, 292, 371]},
+        {"path": "tests/test_security_regressions.py", "lines": [76]},
+        {"path": "tests/test_security_stage2.py", "lines": [125]}
+      ],
+      "evidence": "The check uses only width*height <= 25,000,000. A mocked 24,000,000x1 image passes and reaches conversion; later cover/resize geometry may request extreme allocations. A second-stage PoC confirmed that the same extreme geometry is accepted on the cached-file image path without the remote guard.",
+      "exploitability": "The guard bypass is confirmed. Remote exploitability is conditional on an attacker-controlled or compromised upstream image path; normal Steam asset control is constrained.",
+      "impact": {"confidentiality": "None", "integrity": "None", "availability": "High"},
+      "recommendation": "Enforce independent width/height, pixel, aspect-ratio, frame-count, format and decoded-byte limits before convert/resize; treat Pillow decompression warnings as errors and apply checks to cached/local assets too.",
+      "regression_test": "test_remote_image_rejects_extreme_dimensions_even_below_pixel_cap"
+    },
+    {
+      "id": "SEC-006",
+      "title": "Memory caches are bounded by item count rather than byte cost",
+      "severity": "Medium",
+      "confidence": "High",
+      "status": "HIGH CONFIDENCE",
+      "cwe": ["CWE-400", "CWE-770"],
+      "cvss": {"version": "3.1", "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L", "score": 5.3},
+      "files": [
+        {"path": "src/steam_logics/asset_cache.py", "lines": [34, 127]},
+        {"path": "src/steam_logics/renderer.py", "lines": [89, 121]},
+        {"path": "src/config.py", "lines": [103, 107, 139, 155]}
+      ],
+      "evidence": "Asset memory cache defaults to 256 entries while individual downloads may reach 16 MiB, giving a rough 4 GiB upper bound before Python/image overhead. Render and Steam-data caches use similar count-only policies.",
+      "exploitability": "Unique public profile requests can churn distinct assets, but the practical resident set and upstream controllability were not load-tested to exhaustion.",
+      "impact": {"confidentiality": "None", "integrity": "None", "availability": "High"},
+      "recommendation": "Introduce total byte budgets, per-entry limits, admission based on decoded cost, bounded TTLs, coordinated eviction and memory telemetry.",
+      "regression_test": "Add deterministic cache tests that assert both entry-count and byte-cost limits."
+    },
+    {
+      "id": "SEC-007",
+      "title": "Country code is used as a filesystem path component without containment validation",
+      "severity": "Low",
+      "confidence": "Medium",
+      "status": "CONDITIONAL",
+      "cwe": ["CWE-22"],
+      "cvss": {"version": "3.1", "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:L", "score": 5.6, "temporal_note": "Rated Low because normal Steam country codes are constrained and arbitrary attacker control was not established."},
+      "files": [
+        {"path": "src/steam_logics/renderer.py", "lines": [371, 377]},
+        {"path": "tests/test_security_regressions.py", "lines": [90]}
+      ],
+      "evidence": "A local PoC with '../escaped' caused a pre-existing image outside FLAGS_DIR to be opened. The application also writes fetched bytes to the derived path when a URL is present.",
+      "exploitability": "Normal Steam UI/API behavior appears to constrain loccountrycode; arbitrary external control through the real Telegram-to-Steam route was not proven.",
+      "impact": {"confidentiality": "Low", "integrity": "Low", "availability": "Low"},
+      "recommendation": "Accept only lowercase ISO-like codes matching ^[a-z]{2}$, otherwise use a hashed filename; resolve the final path and require it to remain under FLAGS_DIR.",
+      "regression_test": "test_country_code_cannot_escape_flags_directory"
+    },
+    {
+      "id": "SEC-008",
+      "title": "JSON and HTML helpers buffer decompressed response bodies without a size cap",
+      "severity": "Low",
+      "confidence": "High",
+      "status": "CONFIRMED",
+      "cwe": ["CWE-400"],
+      "cvss": {"version": "3.1", "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:L", "score": 3.7},
+      "files": [
+        {"path": "src/steam_logics/http_client.py", "lines": [131, 141, 176, 186]},
+        {"path": "tests/test_security_regressions.py", "lines": [55]}
+      ],
+      "evidence": "A MockTransport returned a 2 MiB HTML body and async_get_text accepted the full decompressed body. Asset byte helpers already enforce a streamed 16 MiB cap.",
+      "exploitability": "Production JSON/HTML endpoints are fixed Steam hosts, so a malicious or compromised upstream response is required for direct exploitation.",
+      "impact": {"confidentiality": "None", "integrity": "None", "availability": "Medium"},
+      "recommendation": "Stream JSON/HTML, enforce Content-Length and post-decompression byte limits, validate Content-Type, and use smaller endpoint-specific caps.",
+      "regression_test": "test_html_response_has_a_decompressed_size_limit"
+    },
+    {
+      "id": "SEC-009",
+      "title": "Raw attacker-controlled fields can inject log lines and expand privacy exposure",
+      "severity": "Low",
+      "confidence": "High",
+      "status": "CONFIRMED",
+      "cwe": ["CWE-117", "CWE-532"],
+      "cvss": {"version": "3.1", "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N", "score": 6.5, "temporal_note": "Rated Low because no security automation consuming forged lines was identified."},
+      "files": [
+        {"path": "src/steam_logics/metrics.py", "lines": [18, 26]},
+        {"path": "src/telegram_logics/service_notifications.py", "lines": [78, 94, 95]}
+      ],
+      "evidence": "A regression PoC showed that a newline in profile input produces an additional apparent log line. Logs and service notifications also retain raw profile input and Telegram identifiers; HTML notification values are escaped, preventing Telegram HTML injection.",
+      "exploitability": "Any requester can supply a profile input. The impact depends on log consumers and access controls, which were not supplied.",
+      "impact": {"confidentiality": "Low", "integrity": "Low", "availability": "None"},
+      "recommendation": "Use structured logging, escape or remove CR/LF/control characters, hash or minimize user identifiers, redact secrets, and define access and retention policies.",
+      "regression_test": "test_metric_fields_cannot_inject_new_log_lines"
+    },
+    {
+      "id": "SEC-010",
+      "title": "Release and dependency supply chain is not reproducibly pinned",
+      "severity": "Low",
+      "confidence": "High",
+      "status": "HARDENING",
+      "cwe": ["CWE-1104", "CWE-494"],
+      "cvss": null,
+      "files": [
+        {"path": "requirements.txt", "lines": [1, 5]},
+        {"path": "compose.yaml", "lines": [1]},
+        {"path": ".github/workflows/tests.yml", "lines": []},
+        {"path": "experiments/download_level_badges.py", "lines": []},
+        {"path": "experiments/download_steam_flags.py", "lines": []}
+      ],
+      "evidence": "pip-audit 2.10.1 found no known vulnerabilities in the 26 resolved application dependencies. Requirements use broad ranges without hashes, the PostgreSQL image uses a mutable tag, and CI actions are tag-pinned rather than commit-pinned. Tracked download experiments are developer utilities and should be excluded from a minimal runtime image.",
+      "exploitability": "No currently vulnerable installed package was identified. Risk concerns future/non-reproducible resolution and unnecessary release artifacts.",
+      "impact": {"confidentiality": "Low", "integrity": "Medium", "availability": "Low"},
+      "recommendation": "Generate a reviewed lock with hashes, produce an SBOM, pin container images by digest and CI actions by commit, scan releases, and exclude experiments/tools from runtime artifacts.",
+      "regression_test": "Verify lock hashes, SBOM presence, image digest and release manifest in CI."
+    },
+    {
+      "id": "SEC-011",
+      "title": "Personal-data retention and deletion semantics are incomplete",
+      "severity": "Low",
+      "confidence": "Medium",
+      "status": "HARDENING",
+      "cwe": ["CWE-359"],
+      "cvss": null,
+      "files": [
+        {"path": "src/database_logics/database.py", "lines": [398, 555]},
+        {"path": "src/telegram_logics/commands.py", "lines": [1, 83]}
+      ],
+      "evidence": "The clear-history flow removes history records but does not establish a retention period or erase all Telegram user/chat and Steam snapshot data. No production retention policy was supplied.",
+      "exploitability": "Requires database/log access or a compliance obligation; production backup and retention behavior is NOT VERIFIED.",
+      "impact": {"confidentiality": "Medium", "integrity": "None", "availability": "None"},
+      "recommendation": "Define data purposes and TTLs, minimize stored fields, implement complete user erasure including derived data where required, and document backup/log deletion behavior.",
+      "regression_test": "Use isolated PostgreSQL integration tests to verify erasure and TTL cleanup across every linked table."
+    },
+    {
+      "id": "SEC-012",
+      "title": "Production deployment security cannot be established from the local Compose file",
+      "severity": "Informational",
+      "confidence": "High",
+      "status": "NOT VERIFIED",
+      "cwe": [],
+      "cvss": null,
+      "files": [
+        {"path": "compose.yaml", "lines": [1]}
+      ],
+      "evidence": "The supplied Compose file defines a loopback-bound local PostgreSQL service, which is a positive control, but no production bot service, egress policy, resource limits, non-root settings, secret store, backup design, TLS database policy or production logging configuration was supplied.",
+      "exploitability": "No claim is made that production is insecure; evidence is insufficient.",
+      "impact": {"confidentiality": "Unknown", "integrity": "Unknown", "availability": "Unknown"},
+      "recommendation": "Create and review a separate production deployment definition with least privilege, secret management, resource limits, network/egress policy, protected volumes, backup/restore tests and pinned images.",
+      "regression_test": "Add policy-as-code checks for the production manifest once it exists."
+    }
+  ]
+}
