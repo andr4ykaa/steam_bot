@@ -151,6 +151,8 @@ Bundled third-party components and their license texts are listed in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Steam/community images are
 loaded at runtime and are not redistributed in this repository.
 
+SteamPicBot source code is distributed under the [MIT License](LICENSE).
+
 ## Tests
 
 ```bash
@@ -191,6 +193,6 @@ The importer handles all five tables and preserves stored timestamps and counter
 - This is a **self-hosted pet project**, not an official Steam product or a hosted service.
 - Private profiles and Steam API restrictions can limit which fields are available; HTML fallback does not bypass privacy settings.
 - The application stores Telegram identifiers, recent profile history, and selected Steam profile metadata in PostgreSQL under the retention policy described in [PRIVACY.md](PRIVACY.md).
-- **Before publishing or redistributing this repository**, review rights to included fonts, Steam/community artwork and other third-party assets, and add an appropriate source-code license. No license is implied by the repository being visible.
+- Source code is licensed under MIT. Bundled Noto fonts remain under OFL-1.1; runtime Steam/community content remains subject to its owners' terms.
 
 <p align="center"><sub>Unofficial project. Not affiliated with or endorsed by Valve or Telegram.</sub></p>
