@@ -1,4 +1,3 @@
-import hashlib
 import logging
 import re
 import threading
@@ -20,7 +19,6 @@ from src.steam_logics.formatters import (
 from src.steam_logics.http_client import get_bytes
 from src.steam_logics.models import BanStatus, SteamProfileData
 from src.steam_logics.url_safety import is_allowed_asset_url
-
 
 CANVAS_SIZE = (1000, 650)
 AVATAR_SIZE = (180, 180)
@@ -55,8 +53,6 @@ RECENT_HEADER_SIZE = (185, 69)
 
 FONTS_DIR = Path(__file__).parent.parent / "resources"
 FONT_PATH = str(FONTS_DIR / "NotoSans-Medium.ttf")
-ARIAL_FONT_PATH = str(FONTS_DIR / "Arial-Regular.ttf")
-LEVELS_DIR = FONTS_DIR / "levels"
 
 FALLBACK_FONT_CANDIDATES = (
     # Windows
@@ -78,10 +74,6 @@ FALLBACK_FONT_CANDIDATES = (
 FALLBACK_FONT_PATHS = tuple(
     str(path) for path in FALLBACK_FONT_CANDIDATES if path.is_file()
 )
-
-BACKGROUND_PATH = str(FONTS_DIR / "background.png")
-EMOTICONS_DIR = FONTS_DIR / "emoticons"
-FLAGS_DIR = FONTS_DIR / "flags"
 
 STATUS_COLORS = {
     0: (137, 137, 137),
@@ -108,7 +100,6 @@ STATUS_TEXTS = {
 
 _FONT_CACHE: dict[tuple[str, int], ImageFont.FreeTypeFont] = {}
 _LEVEL_BADGE_CACHE: dict[int, Image.Image] = {}
-_LEVEL_BADGE_SPRITE_CACHE: dict[int, Image.Image] = {}
 _RENDER_IMAGE_CACHE: OrderedDict[tuple, Image.Image] = OrderedDict()
 _RENDER_IMAGE_CACHE_BYTES = 0
 _RENDER_CACHE_LOCK = threading.RLock()
@@ -316,7 +307,7 @@ class ProfileRenderer:
                 "profile_summary": _get_font(FONT_PATH, 15),
                 "level": _get_font(FONT_PATH, 26),
                 "level_small": _get_font(FONT_PATH, 22),
-                "level_label": _get_font(ARIAL_FONT_PATH, 29),
+                "level_label": _get_font(FONT_PATH, 29),
                 "recent_title": _get_font(FONT_PATH, 23),
                 "recent_total": _get_font(FONT_PATH, 20),
                 "recent_game": _get_font(FONT_PATH, 20),
@@ -375,24 +366,34 @@ class ProfileRenderer:
             logging.error(f"Profile background load failed: {e}")
             background = None
 
-        try:
+        if background is None:
+            cache_key = ("background", "generated-gradient", CANVAS_SIZE)
+            background = _get_cached_image(cache_key)
             if background is None:
-                cache_key = ("background", BACKGROUND_PATH, CANVAS_SIZE)
-                background = _get_cached_image(cache_key)
-                if background is None:
-                    raw_background = Image.open(BACKGROUND_PATH).convert("RGBA")
-                    background = self._prepare_background(raw_background)
-                    _set_cached_image(cache_key, background)
-        except FileNotFoundError:
-            logging.error("Fallback background image not found, creating blank")
-            background = self._prepare_background(
-                Image.new("RGBA", CANVAS_SIZE, (25, 22, 74))
-            )
-        except Exception as e:
-            logging.error(f"Background load error: {e}")
-            raise
+                background = self._prepare_background(
+                    self._create_fallback_background()
+                )
+                _set_cached_image(cache_key, background)
 
         self.background = background.copy()
+
+    @staticmethod
+    def _create_fallback_background() -> Image.Image:
+        """Create a project-owned fallback without redistributing artwork."""
+        width, height = CANVAS_SIZE
+        image = Image.new("RGBA", CANVAS_SIZE)
+        pixels = image.load()
+        start = (29, 32, 84)
+        end = (10, 11, 28)
+        for y in range(height):
+            ratio = y / max(height - 1, 1)
+            color = tuple(
+                round(first + (last - first) * ratio)
+                for first, last in zip(start, end)
+            ) + (255,)
+            for x in range(width):
+                pixels[x, y] = color
+        return image
 
     def _prepare_background(self, background: Image.Image) -> Image.Image:
         background = self._cover_image(background, CANVAS_SIZE)
@@ -504,61 +505,11 @@ class ProfileRenderer:
             cache_key, image.resize(size, Image.Resampling.LANCZOS)
         )
 
-    def _load_resized_cached_file_image(
-        self,
-        kind: str,
-        cache_path: Path,
-        size: Tuple[int, int],
-        resample=Image.Resampling.LANCZOS,
-    ) -> Optional[Image.Image]:
-        cache_key = (kind, str(cache_path), size)
-        image = _get_cached_image(cache_key)
-        if image:
-            return image
-
-        if not cache_path.exists():
-            return None
-
-        image = self._open_safe_image(cache_path).resize(size, resample)
-        return _set_cached_image(cache_key, image)
-
-    def _load_scaled_cached_file_image(
-        self,
-        kind: str,
-        cache_path: Path,
-        target_height: int,
-    ) -> Optional[Image.Image]:
-        cache_key = (kind, str(cache_path), target_height)
-        image = _get_cached_image(cache_key)
-        if image:
-            return image
-
-        if not cache_path.exists():
-            return None
-
-        image = self._open_safe_image(cache_path)
-        scale = target_height / max(image.height, 1)
-        size = (max(1, round(image.width * scale)), target_height)
-        image = image.resize(size, Image.Resampling.LANCZOS)
-        return _set_cached_image(cache_key, image)
-
-    @staticmethod
-    def _safe_cache_name(name: str, url: str) -> str:
-        slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", name.strip(":") or "emoticon").strip("_")
-        digest = hashlib.sha1(url.encode("utf-8")).hexdigest()[:10]
-        return f"{slug}_{digest}.png"
-
     def _load_emoticon(self, name: str, url: str) -> Optional[Image.Image]:
         if not url:
             return None
 
-        EMOTICONS_DIR.mkdir(parents=True, exist_ok=True)
-        cache_path = EMOTICONS_DIR / self._safe_cache_name(name, url)
         try:
-            if cache_path.exists():
-                return self._load_scaled_cached_file_image(
-                    "emoticon", cache_path, PROFILE_SUMMARY_EMOTICON_SIZE
-                )
             return self._load_scaled_url_image(
                 "emoticon", url, PROFILE_SUMMARY_EMOTICON_SIZE
             )
@@ -570,24 +521,11 @@ class ProfileRenderer:
         code = (code or "").lower()
         if code and re.fullmatch(r"[a-z]{2}", code) is None:
             return None
-        if not code and not url:
+        if not url:
             return None
 
-        FLAGS_DIR.mkdir(parents=True, exist_ok=True)
-        cache_path = (
-            FLAGS_DIR / f"{code}.gif"
-            if code
-            else FLAGS_DIR / self._safe_cache_name("flag", url)
-        )
         try:
-            if not cache_path.exists() and url:
-                content = self._get_bytes(url)
-                if content:
-                    cache_path.write_bytes(content)
-            if not cache_path.exists():
-                return None
-
-            return self._load_resized_cached_file_image("flag", cache_path, (18, 12))
+            return self._load_resized_url_image("flag", url, (18, 12))
         except Exception as e:
             logging.error(f"Flag load failed: {e}")
             return None
@@ -883,54 +821,36 @@ class ProfileRenderer:
             if cached:
                 return cached
 
-        if level < 100:
-            badge = self._get_level_sprite(0)
-            tens = (level // 10) % 10
-            crop = badge.crop((0, 48 * tens, 48, 48 * (tens + 1))).resize(
-                (LEVEL_BADGE_SIZE, LEVEL_BADGE_SIZE),
-                Image.Resampling.LANCZOS,
-            )
-        else:
-            badge = self._get_level_sprite(level)
-            tens = (level // 10) % 10
-            crop = badge.crop((0, 48 * tens, 48, 48 * (tens + 1))).resize(
-                (LEVEL_BADGE_SIZE, LEVEL_BADGE_SIZE),
-                Image.Resampling.LANCZOS,
-            )
+        colors = (
+            (155, 155, 155),
+            (192, 41, 66),
+            (217, 91, 67),
+            (254, 204, 35),
+            (70, 122, 60),
+            (78, 141, 219),
+            (118, 82, 201),
+            (194, 82, 201),
+            (84, 36, 55),
+            (153, 124, 82),
+        )
+        color = colors[(max(level, 0) // 10) % len(colors)]
+        crop = Image.new("RGBA", (LEVEL_BADGE_SIZE, LEVEL_BADGE_SIZE))
+        draw = ImageDraw.Draw(crop)
+        draw.ellipse(
+            (2, 2, LEVEL_BADGE_SIZE - 3, LEVEL_BADGE_SIZE - 3),
+            fill=(*color, 34),
+            outline=(*color, 255),
+            width=3,
+        )
+        draw.ellipse(
+            (7, 7, LEVEL_BADGE_SIZE - 8, LEVEL_BADGE_SIZE - 8),
+            outline=(*color, 150),
+            width=1,
+        )
 
         with _RENDER_CACHE_LOCK:
             _LEVEL_BADGE_CACHE[level] = crop
         return crop
-
-    @staticmethod
-    def _get_level_sprite_bucket(level: int) -> int:
-        if level < 100:
-            return 0
-        return min((level // 100) * 100, 5200)
-
-    def _get_level_sprite(self, level: int) -> Image.Image:
-        bucket = self._get_level_sprite_bucket(level)
-        with _RENDER_CACHE_LOCK:
-            cached = _LEVEL_BADGE_SPRITE_CACHE.get(bucket)
-            if cached:
-                return cached
-
-        if bucket == 0:
-            badge = Image.open(LEVELS_DIR / "hollow_circles_larger.png").convert("RGBA")
-        else:
-            badge_path = LEVELS_DIR / f"lvl_{bucket}.png"
-            if not badge_path.exists():
-                logging.warning("Level badge sprite missing: %s", badge_path)
-                return self._get_level_sprite(0)
-            badge = Image.open(badge_path).convert("RGBA")
-            badge = badge.resize(
-                (int(badge.width * 1.5), int(badge.height * 1.5)),
-                Image.Resampling.LANCZOS,
-            )
-
-        with _RENDER_CACHE_LOCK:
-            _LEVEL_BADGE_SPRITE_CACHE[bucket] = badge
-        return badge
 
     def _draw_level_text(self, draw: ImageDraw.Draw, level: int):
         self._draw_text_element(draw, LEVEL_TEXT_POSITION, "Уровень", "level_label")

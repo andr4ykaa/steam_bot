@@ -27,6 +27,7 @@ from src.telegram_logics.keyboards import (
     profile_keyboard,
 )
 from src.telegram_logics.messages import profile_caption
+from src.telegram_logics.rendering import admission_error_text
 from src.telegram_logics.service_notifications import (
     notify_profile_generated,
     notify_profile_generation_failed,
@@ -36,7 +37,6 @@ from src.telegram_logics.utils import (
     clean_inline_profile_input,
     clean_profile_input,
 )
-
 
 router = Router()
 
@@ -154,7 +154,7 @@ async def handle_chosen_inline_result(
             _handle_inline_generate_choice(
                 chosen_result, bot, profile_service, steam_api_key
             ),
-            name=f"inline-profile-{chosen_result.from_user.id}",
+            name="inline-profile",
             admission_key=str(chosen_result.from_user.id),
         )
         if task is None and chosen_result.inline_message_id:
@@ -238,13 +238,18 @@ async def generate_inline_profile(
             profile_input,
             steam_api_key,
             force_refresh=force_refresh,
-            requester_key=str(telegram_user_id),
+            requester_key=f"user:{telegram_user_id}",
+            context_key=(
+                f"inline:{chat_instance}"
+                if chat_instance
+                else f"inline-user:{telegram_user_id}"
+            ),
         )
-    except ProfileAdmissionError:
+    except ProfileAdmissionError as error:
         metric_warning("telegram.inline_generate_rejected", input=profile_input)
         await bot.edit_message_text(
             inline_message_id=inline_message_id,
-            text="Слишком много одновременных запросов. Дождись завершения текущих карточек.",
+            text=admission_error_text(error),
         )
         return
     except Exception as error:

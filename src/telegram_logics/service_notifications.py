@@ -5,7 +5,10 @@ from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import Chat, User
 
-from src.config import get_telegram_service_chat_id
+from src.config import (
+    get_service_notifications_include_personal_data,
+    get_telegram_service_chat_id,
+)
 
 
 async def send_service_log(bot: Bot, text: str) -> bool:
@@ -39,6 +42,9 @@ async def notify_bot_started(bot: Bot) -> None:
 
 
 async def notify_new_user(bot: Bot, user: User) -> None:
+    if not get_service_notifications_include_personal_data():
+        await send_service_log(bot, "#NEWUSER\nЗарегистрирован новый пользователь.")
+        return
     username = f"@{user.username}" if user.username else "-"
     full_name = user.full_name or "-"
     language_code = user.language_code or "-"
@@ -57,6 +63,9 @@ async def notify_new_user(bot: Bot, user: User) -> None:
 
 
 async def notify_new_group(bot: Bot, chat: Chat) -> None:
+    if not get_service_notifications_include_personal_data():
+        await send_service_log(bot, "#NEWGROUP\nБот добавлен в новую группу.")
+        return
     title = chat.title or chat.full_name or "-"
     username = f"@{chat.username}" if chat.username else "-"
 
@@ -86,6 +95,18 @@ async def notify_profile_generated(
     tag = "#NEWPROFILE" if is_new_profile else "#PROFILEGEN"
     title = "Steam-профиль впервые добавлен в БД!" if is_new_profile else "Steam-профиль повторно сгенерирован."
 
+    if not get_service_notifications_include_personal_data():
+        await send_service_log(
+            bot,
+            (
+                f"{tag}\n"
+                f"{title}\n"
+                f"Source: {html.escape(source or '-')}\n"
+                f"Сборка: {elapsed_seconds:.2f} сек."
+            ),
+        )
+        return
+
     await send_service_log(
         bot,
         (
@@ -108,6 +129,18 @@ async def notify_profile_generation_failed(
     source: str,
     error: Exception,
 ) -> None:
+    if not get_service_notifications_include_personal_data():
+        await send_service_log(
+            bot,
+            (
+                "#PROFILEERROR\n"
+                "Генерация Steam-профиля не удалась.\n"
+                f"Source: {html.escape(source or '-')}\n"
+                f"Error: <code>{html.escape(type(error).__name__)}</code>"
+            ),
+        )
+        return
+
     await send_service_log(
         bot,
         (

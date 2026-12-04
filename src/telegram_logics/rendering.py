@@ -35,6 +35,15 @@ async def send_recent_profiles(message: Message) -> None:
     )
 
 
+def admission_error_text(error: ProfileAdmissionError) -> str:
+    if error.reason.startswith("rate_limit_"):
+        return (
+            "Слишком много запросов. "
+            f"Повтори примерно через {error.retry_after_seconds} сек."
+        )
+    return "Слишком много одновременных запросов. Дождись завершения текущих карточек."
+
+
 async def render_and_send(
     bot: Bot,
     chat_id: int,
@@ -62,12 +71,11 @@ async def render_and_send(
             profile_input,
             steam_api_key,
             force_refresh=force_refresh,
-            requester_key=str(telegram_user_id),
+            requester_key=f"user:{telegram_user_id}",
+            context_key=f"chat:{chat_id}",
         )
-    except ProfileAdmissionError:
-        text = (
-            "Слишком много одновременных запросов. Дождись завершения текущих карточек."
-        )
+    except ProfileAdmissionError as error:
+        text = admission_error_text(error)
         if status_message:
             await status_message.edit_text(text)
         else:

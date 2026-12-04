@@ -6,10 +6,8 @@ the corresponding remediation is implemented; the test must then pass.
 """
 
 import asyncio
-import tempfile
 import unittest
 from io import BytesIO
-from pathlib import Path
 from unittest.mock import patch
 
 import httpx
@@ -104,28 +102,31 @@ class ImageSecurityRegressionTest(unittest.TestCase):
         ):
             renderer.ProfileRenderer._open_remote_image(b"mock-image")
 
-    def test_country_code_cannot_escape_flags_directory(self) -> None:
-        """Untrusted country codes must never be used as path components verbatim."""
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            flags = root / "flags"
-            flags.mkdir()
-            escaped = root / "escaped.gif"
-            Image.new("RGBA", (1, 1), (0, 0, 0, 0)).save(escaped, format="GIF")
+    def test_invalid_country_code_is_rejected_before_fetch(self) -> None:
+        """Untrusted country codes must never reach the asset loader."""
+        profile_renderer = object.__new__(renderer.ProfileRenderer)
+        profile_renderer._get_bytes = lambda _url: self.fail("unexpected fetch")
 
-            profile_renderer = object.__new__(renderer.ProfileRenderer)
-            profile_renderer._get_bytes = lambda _url: b""
-            with patch.object(renderer, "FLAGS_DIR", flags):
-                image = profile_renderer._load_flag("../escaped", "")
+        image = profile_renderer._load_flag(
+            "../escaped", "https://community.akamai.steamstatic.com/flag.gif"
+        )
 
-            self.assertIsNone(image)
+        self.assertIsNone(image)
 
 
 class LoggingSecurityRegressionTest(unittest.TestCase):
     def test_metric_fields_cannot_inject_new_log_lines(self) -> None:
-        rendered = _format_fields({"input": "profile\n25.10.2026 [FATAL] forged"})
+        rendered = _format_fields(
+            {
+                "input": "profile\n25.10.2026 [FATAL] forged",
+                "steam_id": "76561198000000000",
+            }
+        )
         self.assertNotIn("\n", rendered)
         self.assertNotIn("\r", rendered)
+        self.assertNotIn("profile", rendered)
+        self.assertNotIn("76561198000000000", rendered)
+        self.assertIn("sha256:", rendered)
 
 
 class AbuseResistanceRegressionTest(unittest.IsolatedAsyncioTestCase):

@@ -7,10 +7,9 @@ from aiogram.types import Message
 from src.database_logics.database import steam_user_repository
 from src.steam_logics.async_profile_service import ProfileGenerationService
 from src.telegram_logics.filters import PrivateOnly
-from src.telegram_logics.messages import START_TEXT
+from src.telegram_logics.messages import START_TEXT, privacy_text
 from src.telegram_logics.rendering import render_and_send, send_recent_profiles
 from src.telegram_logics.utils import clean_profile_input
-
 
 router = Router()
 
@@ -81,3 +80,19 @@ async def handle_clear_history_command(message: Message) -> None:
         return
 
     await message.answer("Твоя история генераций уже пустая.")
+
+
+@router.message(Command("privacy"))
+async def handle_privacy_command(message: Message) -> None:
+    await message.answer(privacy_text())
+
+
+@router.message(Command("delete_me", "delete_my_data"), PrivateOnly())
+async def handle_delete_me_command(message: Message) -> None:
+    removed_count = await steam_user_repository.delete_telegram_account_data(
+        message.from_user.id
+    )
+    await message.answer(
+        "Удалил историю и запись твоего Telegram-аккаунта из рабочей базы. "
+        f"Удалённых строк: {removed_count}. Новое сообщение создаст запись снова."
+    )

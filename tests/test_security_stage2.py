@@ -6,9 +6,7 @@ real database is contacted.
 """
 
 import asyncio
-import tempfile
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -215,8 +213,8 @@ class SyncHttpRedirectTest(unittest.TestCase):
         self.assertEqual(requested, [initial, redirected])
 
 
-class CachedImageDefenseTest(unittest.TestCase):
-    def test_cached_image_reuses_remote_dimension_policy(self) -> None:
+class ImageDefenseTest(unittest.TestCase):
+    def test_runtime_asset_reuses_remote_dimension_policy(self) -> None:
         class ExtremeImage:
             width = 24_000_000
             height = 1
@@ -227,19 +225,17 @@ class CachedImageDefenseTest(unittest.TestCase):
             def resize(self, _size, _resample):
                 return self
 
-        with tempfile.TemporaryDirectory() as directory:
-            cache_path = Path(directory) / "cached.gif"
-            cache_path.write_bytes(b"mock")
-            profile_renderer = object.__new__(renderer.ProfileRenderer)
-            with (
-                patch.object(renderer.Image, "open", return_value=ExtremeImage()),
-                self.assertRaises(ValueError),
-            ):
-                profile_renderer._load_scaled_cached_file_image(
-                    "flag",
-                    cache_path,
-                    target_height=12,
-                )
+        profile_renderer = object.__new__(renderer.ProfileRenderer)
+        profile_renderer._get_bytes = lambda _url: b"mock"
+        with (
+            patch.object(renderer.Image, "open", return_value=ExtremeImage()),
+            self.assertRaises(ValueError),
+        ):
+            profile_renderer._load_resized_url_image(
+                "flag",
+                "https://community.akamai.steamstatic.com/flag.gif",
+                (18, 12),
+            )
 
 
 class AuthorizationBoundaryTest(unittest.IsolatedAsyncioTestCase):
@@ -295,6 +291,24 @@ class AuthorizationBoundaryTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(deleted, 5)
         self.assertEqual(connection.execute.await_count, 2)
+        for call in connection.execute.await_args_list:
+            self.assertEqual(call.args[1:], (123456,))
+
+    async def test_delete_account_data_binds_actor_to_every_delete(self) -> None:
+        connection = SimpleNamespace(
+            execute=AsyncMock(
+                side_effect=["DELETE 2", "DELETE 3", "DELETE 1", "DELETE 0"]
+            ),
+            transaction=lambda: _AsyncContext(None),
+        )
+        pool = SimpleNamespace(acquire=lambda: _AsyncContext(connection))
+        repository = SteamUserRepository()
+        repository._get_pool = AsyncMock(return_value=pool)
+
+        deleted = await repository.delete_telegram_account_data(123456)
+
+        self.assertEqual(deleted, 6)
+        self.assertEqual(connection.execute.await_count, 4)
         for call in connection.execute.await_args_list:
             self.assertEqual(call.args[1:], (123456,))
 

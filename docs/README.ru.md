@@ -14,10 +14,6 @@
 
 </div>
 
-<p align="center">
-  <img src="images/steam-profile-preview.png" width="850" alt="Пример Steam-карточки, сгенерированной ботом" />
-</p>
-
 ## Что умеет
 
 Отправь боту **SteamID64**, **ник (vanity URL)** или **ссылку на профиль** — он запросит доступные публичные данные Steam, подготовит PNG и отправит изображение в Telegram.

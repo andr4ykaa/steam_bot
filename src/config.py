@@ -1,7 +1,6 @@
 import os
 from pathlib import Path
 
-
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ENV_PATH = PROJECT_ROOT / ".env"
 
@@ -55,6 +54,11 @@ def get_optional_int_env(name: str) -> int | None:
         return None
 
 
+def get_bool_env(name: str, default: bool = False) -> bool:
+    value = get_env(name, "true" if default else "false").strip().lower()
+    return value in {"1", "true", "yes", "on"}
+
+
 def get_steam_api_key() -> str:
     return get_env("STEAM_API_KEY", required=True)
 
@@ -97,6 +101,50 @@ def get_profile_render_queue_max_size() -> int:
 
 def get_profile_requests_per_user() -> int:
     return get_int_env("PROFILE_REQUESTS_PER_USER", 3)
+
+
+def get_profile_rate_limit_window_seconds() -> int:
+    return get_int_env("PROFILE_RATE_LIMIT_WINDOW_SECONDS", 60)
+
+
+def get_profile_rate_limit_user_requests() -> int:
+    return get_int_env("PROFILE_RATE_LIMIT_USER_REQUESTS", 10, minimum=0)
+
+
+def get_profile_rate_limit_chat_requests() -> int:
+    return get_int_env("PROFILE_RATE_LIMIT_CHAT_REQUESTS", 30, minimum=0)
+
+
+def get_profile_rate_limit_global_requests() -> int:
+    return get_int_env("PROFILE_RATE_LIMIT_GLOBAL_REQUESTS", 120, minimum=0)
+
+
+def get_telegram_history_retention_days() -> int:
+    return get_int_env("TELEGRAM_HISTORY_RETENTION_DAYS", 30, minimum=1)
+
+
+def get_telegram_identity_retention_days() -> int:
+    return get_int_env("TELEGRAM_IDENTITY_RETENTION_DAYS", 90, minimum=1)
+
+
+def get_steam_profile_retention_days() -> int:
+    return get_int_env("STEAM_PROFILE_RETENTION_DAYS", 90, minimum=1)
+
+
+def get_retention_cleanup_interval_seconds() -> int:
+    return get_int_env("RETENTION_CLEANUP_INTERVAL_SECONDS", 21600, minimum=60)
+
+
+def get_privacy_contact() -> str:
+    return get_env("PRIVACY_CONTACT", "не указан оператором")
+
+
+def get_service_notifications_include_personal_data() -> bool:
+    return get_bool_env("SERVICE_NOTIFICATIONS_INCLUDE_PERSONAL_DATA", False)
+
+
+def get_log_personal_data() -> bool:
+    return get_bool_env("LOG_PERSONAL_DATA", False)
 
 
 def get_inline_background_task_max() -> int:

@@ -1,9 +1,22 @@
+import hashlib
 import logging
 import time
 from contextlib import asynccontextmanager, contextmanager
 
+from src.config import get_log_personal_data
 
 logging.addLevelName(logging.CRITICAL, "FATAL")
+
+SENSITIVE_FIELD_NAMES = {
+    "cache_key",
+    "chat_id",
+    "input",
+    "query",
+    "result_id",
+    "steam_id",
+    "telegram_user_id",
+    "user_id",
+}
 
 logger = logging.getLogger("steam_bot")
 logger.setLevel(logging.INFO)
@@ -24,9 +37,16 @@ def _format_fields(fields: dict) -> str:
     if not cleaned:
         return ""
     return " " + " ".join(
-        f"{_sanitize_log_value(key)}={_sanitize_log_value(value)}"
+        f"{_sanitize_log_value(key)}={_format_field_value(key, value)}"
         for key, value in cleaned.items()
     )
+
+
+def _format_field_value(key: str, value) -> str:
+    if key in SENSITIVE_FIELD_NAMES and not get_log_personal_data():
+        digest = hashlib.sha256(str(value).encode("utf-8")).hexdigest()[:12]
+        return f"sha256:{digest}"
+    return _sanitize_log_value(value)
 
 
 def _sanitize_log_value(value) -> str:
