@@ -201,7 +201,9 @@ async def load_steam_profile_data(
                 "key": api_key,
                 "steamid": steam_id,
                 "include_appinfo": 0,
-                "include_played_free_games": 1,
+                # Match the library counter shown by Steam. Played free games
+                # that are no longer owned are excluded from that number.
+                "include_played_free_games": 0,
             },
             optional=True,
             force_refresh=options.force_refresh,

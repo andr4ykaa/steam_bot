@@ -40,7 +40,7 @@ Give the bot a **SteamID64**, **custom profile URL/name**, or **Steam Community 
 | Review stored data | `/privacy` |
 | Delete account data | `/delete_me` |
 
-> **Inline mode** needs to be enabled separately in [@BotFather](https://t.me/BotFather) using `/setinline`. Replace `@YourBotUsername` with your bot's actual username.
+> **Inline mode** needs to be enabled separately in [@BotFather](https://t.me/BotFather) using `/setinline`. The bot prepares the card before returning the inline result, so `/setinlinefeedback` is not required for generation. Replace `@YourBotUsername` with your bot's actual username.
 
 ## Architecture
 

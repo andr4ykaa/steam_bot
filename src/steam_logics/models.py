@@ -2,6 +2,16 @@ from dataclasses import asdict, dataclass
 from typing import Optional
 
 from src.steam_logics.formatters import format_hours, format_last_online_text, format_profile_created_at
+from src.steam_logics.level_badges import level_badge_url
+
+
+def steam_app_header_url(appid: int | str | None) -> str:
+    if not appid:
+        return ""
+    return (
+        "https://shared.cloudflare.steamstatic.com/store_item_assets/"
+        f"steam/apps/{appid}/header.jpg"
+    )
 
 
 @dataclass(frozen=True)
@@ -137,6 +147,14 @@ class SteamProfileData:
     def get_recent_games(self, count: int = 2) -> list[RecentGame]:
         return self.recent_games[:count]
 
+    def get_current_game_name(self) -> str:
+        if self.online_status != 7:
+            return ""
+        for game in self.recent_games:
+            if game.recent_text.strip().lower() == "в игре":
+                return game.name
+        return ""
+
     def get_recent_total_text(self) -> str:
         return self.recent_total_text
 
@@ -145,6 +163,7 @@ class SteamProfileData:
             self.avatar_url,
             self.profile_background_url,
             self.location_flag_url,
+            level_badge_url(self.level),
         ]
 
         if self.featured_badge:
@@ -152,6 +171,7 @@ class SteamProfileData:
 
         for game in self.recent_games:
             urls.append(game.header_url)
+            urls.append(steam_app_header_url(game.appid))
 
         for segment in self.profile_summary_segments:
             if segment.get("type") == "emoticon":

@@ -138,10 +138,15 @@ def _log_request_error(error: SteamRequestError) -> None:
 
 
 def _handle_request_error(
-    kind: str, url: str, error: Exception, raise_errors: bool
+    kind: str,
+    url: str,
+    error: Exception,
+    raise_errors: bool,
+    log_errors: bool = True,
 ) -> None:
     request_error = _build_request_error(kind, url, error)
-    _log_request_error(request_error)
+    if log_errors:
+        _log_request_error(request_error)
     if raise_errors:
         raise request_error from error
 
@@ -269,6 +274,7 @@ async def async_get_bytes(
     max_bytes: int = MAX_ASSET_BYTES,
     url_validator: Callable[[str], bool] | None = None,
     max_redirects: int = MAX_REDIRECTS,
+    log_errors: bool = True,
 ) -> bytes:
     try:
         return await _async_get_limited_content(
@@ -280,7 +286,11 @@ async def async_get_bytes(
         )
     except (httpx.HTTPError, ValueError) as e:
         _handle_request_error(
-            "async bytes", _request_url(url, params), e, raise_errors
+            "async bytes",
+            _request_url(url, params),
+            e,
+            raise_errors,
+            log_errors=log_errors,
         )
         return b""
 

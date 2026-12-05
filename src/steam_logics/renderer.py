@@ -3,6 +3,7 @@ import re
 import threading
 import warnings
 from collections import OrderedDict
+from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
 from typing import Callable, Optional, Tuple
@@ -16,8 +17,9 @@ from src.steam_logics.formatters import (
     format_profile_created_at,
     sanitize_display_text,
 )
-from src.steam_logics.http_client import get_bytes
-from src.steam_logics.models import BanStatus, SteamProfileData
+from src.steam_logics.http_client import get_bytes, get_json
+from src.steam_logics.level_badges import level_badge_bucket, level_badge_url
+from src.steam_logics.models import BanStatus, SteamProfileData, steam_app_header_url
 from src.steam_logics.url_safety import is_allowed_asset_url
 
 CANVAS_SIZE = (1000, 650)
@@ -41,7 +43,7 @@ PROFILE_SUMMARY_EMOTICON_SIZE = 20
 PROFILE_SUMMARY_GAP = 4
 LEVEL_TEXT_POSITION = (680, 144)
 LEVEL_NUM_POSITION = (800, 134)
-LEVEL_BADGE_POSITION = (800, 134)
+LEVEL_BADGE_POSITION = (812, 134)
 LEVEL_BADGE_SIZE = 50
 RECENT_TITLE_POSITION = (58, 374)
 RECENT_TOTAL_POSITION = (620, 374)
@@ -100,6 +102,7 @@ STATUS_TEXTS = {
 
 _FONT_CACHE: dict[tuple[str, int], ImageFont.FreeTypeFont] = {}
 _LEVEL_BADGE_CACHE: dict[int, Image.Image] = {}
+_LEVEL_BADGE_SPRITE_CACHE: dict[int, Image.Image] = {}
 _RENDER_IMAGE_CACHE: OrderedDict[tuple, Image.Image] = OrderedDict()
 _RENDER_IMAGE_CACHE_BYTES = 0
 _RENDER_CACHE_LOCK = threading.RLock()
@@ -109,6 +112,7 @@ MAX_IMAGE_PIXELS = 25_000_000
 MAX_IMAGE_DIMENSION = 8192
 MAX_IMAGE_ASPECT_RATIO = 100
 ALLOWED_IMAGE_FORMATS = {"PNG", "JPEG", "GIF", "WEBP"}
+ADULT_ONLY_CONTENT_DESCRIPTOR_IDS = frozenset({3, 4})
 
 
 def _get_font(path: str, size: int) -> ImageFont.FreeTypeFont:
@@ -279,6 +283,35 @@ def _safe_asset_bytes_loader(url: str) -> bytes:
     return get_bytes(url, url_validator=is_allowed_asset_url)
 
 
+@lru_cache(maxsize=512)
+def _get_steam_app_media(appid: int) -> tuple[str, bool]:
+    payload = get_json(
+        "https://store.steampowered.com/api/appdetails",
+        {"appids": str(appid), "l": "english", "cc": "us"},
+    )
+    entry = payload.get(str(appid), {})
+    details = entry.get("data", {}) if entry.get("success") else {}
+    if not isinstance(details, dict):
+        return "", False
+
+    try:
+        required_age = int(details.get("required_age", 0) or 0)
+    except (TypeError, ValueError):
+        required_age = 0
+
+    descriptor_ids = {
+        int(value)
+        for value in details.get("content_descriptors", {}).get("ids", [])
+        if str(value).isdigit()
+    }
+    is_age_restricted = (
+        required_age >= 18
+        or bool(descriptor_ids & ADULT_ONLY_CONTENT_DESCRIPTOR_IDS)
+        or {1, 5}.issubset(descriptor_ids)
+    )
+    return str(details.get("header_image", "") or ""), is_age_restricted
+
+
 class ProfileRenderer:
     def __init__(
         self,
@@ -307,6 +340,7 @@ class ProfileRenderer:
                 "profile_summary": _get_font(FONT_PATH, 15),
                 "level": _get_font(FONT_PATH, 26),
                 "level_small": _get_font(FONT_PATH, 22),
+                "level_tiny": _get_font(FONT_PATH, 18),
                 "level_label": _get_font(FONT_PATH, 29),
                 "recent_title": _get_font(FONT_PATH, 23),
                 "recent_total": _get_font(FONT_PATH, 20),
@@ -335,6 +369,7 @@ class ProfileRenderer:
                 "profile_summary",
                 "level",
                 "level_small",
+                "level_tiny",
                 "level_label",
                 "recent_title",
                 "recent_total",
@@ -712,6 +747,25 @@ class ProfileRenderer:
         color = STATUS_COLORS.get(status, (255, 255, 255))
         self._draw_text_element(draw, STATUS_POSITION, text, "status", color)
 
+        current_game_name = self.profile.get_current_game_name()
+        if current_game_name:
+            font = self.fonts.get("last_online")
+            if font:
+                current_game_name = self._truncate_to_width(
+                    draw,
+                    current_game_name,
+                    font,
+                    BAN_STATUS_RIGHT - LAST_ONLINE_POSITION[0],
+                )
+            self._draw_text_element(
+                draw,
+                LAST_ONLINE_POSITION,
+                current_game_name,
+                "last_online",
+                color,
+            )
+            return
+
         last_online_text = format_last_online_text(
             self.profile.online_status, self.profile.last_logoff_timestamp
         )
@@ -821,6 +875,28 @@ class ProfileRenderer:
             if cached:
                 return cached
 
+        sprite_url = level_badge_url(level)
+        if sprite_url:
+            sprite = self._get_level_sprite(level, sprite_url)
+            if sprite is not None:
+                frame_height = sprite.height // 10
+                frame_index = (level // 10) % 10
+                if frame_height > 0:
+                    crop = sprite.crop(
+                        (
+                            0,
+                            frame_height * frame_index,
+                            sprite.width,
+                            frame_height * (frame_index + 1),
+                        )
+                    ).resize(
+                        (LEVEL_BADGE_SIZE, LEVEL_BADGE_SIZE),
+                        Image.Resampling.LANCZOS,
+                    )
+                    with _RENDER_CACHE_LOCK:
+                        _LEVEL_BADGE_CACHE[level] = crop
+                    return crop
+
         colors = (
             (155, 155, 155),
             (192, 41, 66),
@@ -852,10 +928,36 @@ class ProfileRenderer:
             _LEVEL_BADGE_CACHE[level] = crop
         return crop
 
+    def _get_level_sprite(self, level: int, url: str) -> Optional[Image.Image]:
+        bucket = level_badge_bucket(level)
+        with _RENDER_CACHE_LOCK:
+            cached = _LEVEL_BADGE_SPRITE_CACHE.get(bucket)
+            if cached:
+                return cached
+
+        image_bytes = self._get_bytes(url)
+        if not image_bytes:
+            return None
+
+        try:
+            sprite = self._open_remote_image(image_bytes)
+        except (OSError, ValueError) as error:
+            logging.warning("Level badge sprite rejected: %s", error)
+            return None
+
+        with _RENDER_CACHE_LOCK:
+            _LEVEL_BADGE_SPRITE_CACHE[bucket] = sprite
+        return sprite
+
     def _draw_level_text(self, draw: ImageDraw.Draw, level: int):
         self._draw_text_element(draw, LEVEL_TEXT_POSITION, "Уровень", "level_label")
 
-        font_key = "level_small" if level >= 100 else "level"
+        if level >= 1000:
+            font_key = "level_tiny"
+        elif level >= 100:
+            font_key = "level_small"
+        else:
+            font_key = "level"
         font = self.fonts.get(font_key)
         if not font:
             self._draw_text_element(draw, LEVEL_NUM_POSITION, str(level), font_key)
@@ -881,15 +983,36 @@ class ProfileRenderer:
             return text
         return text[: limit - 1].rstrip() + "…"
 
-    def _load_game_header(self, url: str) -> Optional[Image.Image]:
-        if not url:
-            return None
+    def _load_game_header(
+        self, url: str, appid: int | None = None
+    ) -> Optional[Image.Image]:
+        candidates = list(
+            dict.fromkeys(
+                candidate
+                for candidate in (url, steam_app_header_url(appid))
+                if candidate
+            )
+        )
+        for candidate in candidates:
+            try:
+                image = self._load_resized_url_image(
+                    "game_header", candidate, RECENT_HEADER_SIZE
+                )
+                if image:
+                    return image
+            except Exception as error:
+                logging.warning("Game header candidate rejected: %s", error)
 
-        try:
-            return self._load_resized_url_image("game_header", url, RECENT_HEADER_SIZE)
-        except Exception as e:
-            logging.error(f"Game header load failed: {e}")
-            return None
+        if appid:
+            store_header_url, _ = _get_steam_app_media(appid)
+            if store_header_url and store_header_url not in candidates:
+                try:
+                    return self._load_resized_url_image(
+                        "game_header", store_header_url, RECENT_HEADER_SIZE
+                    )
+                except Exception as error:
+                    logging.warning("Steam Store header rejected: %s", error)
+        return None
 
     def _load_badge_icon(self, url: str) -> Optional[Image.Image]:
         if not url:
@@ -1051,11 +1174,13 @@ class ProfileRenderer:
                 (58, y - 8, 946, y + RECENT_GAME_HEIGHT), fill=(5, 7, 20, 205)
             )
 
-            header = self._load_game_header(game.header_url)
+            header = self._load_game_header(game.header_url, game.appid)
             if header:
                 self.background.paste(header, (74, y + 10), header)
             else:
-                self._draw_game_header_placeholder(draw, (74, y + 10), game.name)
+                self._draw_game_header_placeholder(
+                    draw, (74, y + 10), game.name, game.appid
+                )
 
             name = self._truncate_text(game.name, 34)
             self._draw_text_element(draw, (290, y + 16), name, "recent_game")
@@ -1075,7 +1200,11 @@ class ProfileRenderer:
             )
 
     def _draw_game_header_placeholder(
-        self, draw: ImageDraw.Draw, position: Tuple[int, int], game_name: str
+        self,
+        draw: ImageDraw.Draw,
+        position: Tuple[int, int],
+        game_name: str,
+        appid: int | None = None,
     ) -> None:
         x, y = position
         width, height = RECENT_HEADER_SIZE
@@ -1086,14 +1215,29 @@ class ProfileRenderer:
             outline=(55, 65, 90),
         )
 
-        words = [word for word in re.split(r"\W+", game_name.upper()) if word]
-        initials = "".join(word[0] for word in words[:3]) or "?"
+        is_age_restricted = False
+        if appid:
+            _, is_age_restricted = _get_steam_app_media(appid)
+        if is_age_restricted:
+            draw.rounded_rectangle(
+                (x, y, x + width, y + height),
+                radius=4,
+                fill=(54, 15, 23, 240),
+                outline=(190, 62, 78),
+                width=2,
+            )
+            placeholder_text = "18+"
+            color = (255, 220, 224)
+        else:
+            words = [word for word in re.split(r"\W+", game_name.upper()) if word]
+            placeholder_text = "".join(word[0] for word in words[:3]) or "?"
+            color = (210, 218, 235)
         self._draw_centered_text(
             draw,
-            (x + width // 2, y + height // 2 - 10),
-            initials,
+            (x + width // 2, y + height // 2),
+            placeholder_text,
             "recent_game",
-            (210, 218, 235),
+            color,
         )
 
     def generate_profile(self) -> Image.Image:

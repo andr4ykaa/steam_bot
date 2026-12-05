@@ -191,7 +191,9 @@ class SteamAPI:
                 "key": self.api_key,
                 "steamid": self.steam_id,
                 "include_appinfo": 0,
-                "include_played_free_games": 1,
+                # Match the library counter shown by Steam. Played free games
+                # that are no longer owned are excluded from that number.
+                "include_played_free_games": 0,
             },
         )
         return int(data.get("response", {}).get("game_count", 0) or 0)
@@ -298,24 +300,89 @@ class SteamAPI:
                     break
 
         recent_games = self._merge_recent_game_html_headers(recent_games, count)
+        recent_games = self._prepend_current_game(
+            recent_games, count, self._user_data or {}
+        )
         self._recent_games = recent_games[:count]
+
+    @staticmethod
+    def _prepend_current_game(
+        games: list[RecentGame], count: int, user_data: dict
+    ) -> list[RecentGame]:
+        raw_appid = user_data.get("gameid")
+        current_name = str(user_data.get("gameextrainfo", "") or "").strip()
+        try:
+            current_appid = int(raw_appid or 0)
+        except (TypeError, ValueError):
+            current_appid = 0
+
+        if not current_appid or not current_name:
+            return games[:count]
+
+        current = next(
+            (game for game in games if game.appid == current_appid), None
+        )
+        if current is None:
+            current = RecentGame(
+                appid=current_appid,
+                name=current_name,
+                recent_text="В игре",
+                header_url=_steam_app_header_url(current_appid),
+            )
+        else:
+            current = replace(
+                current,
+                name=current_name,
+                recent_text="В игре",
+                header_url=current.header_url or _steam_app_header_url(current_appid),
+            )
+
+        remaining = [game for game in games if game.appid != current_appid]
+        return [current, *remaining][:count]
 
     def _merge_recent_game_html_headers(self, games: list[RecentGame], count: int) -> list[RecentGame]:
         html_games = self._fetch_recent_games_from_profile_page(count)
         if not html_games:
-            return games
+            return games[:count]
 
-        by_appid = {game.appid: game for game in html_games if game.appid and game.header_url}
-        by_name = {game.name.lower(): game for game in html_games if game.name and game.header_url}
-        merged = []
+        api_by_appid = {game.appid: game for game in games if game.appid}
+        api_by_name = {game.name.lower(): game for game in games if game.name}
+        merged: list[RecentGame] = []
+        consumed_keys: set[int | str] = set()
 
-        for game in games:
-            html_game = by_appid.get(game.appid) or by_name.get(game.name.lower())
-            if html_game and html_game.header_url and html_game.header_url != game.header_url:
-                game = replace(game, header_url=html_game.header_url)
-            merged.append(game)
+        # The profile page is the source of truth for visible order and localized
+        # names. The Web API can omit mature/currently-running games entirely.
+        for html_game in html_games:
+            api_game = api_by_appid.get(html_game.appid)
+            if api_game is None and html_game.name:
+                api_game = api_by_name.get(html_game.name.lower())
 
-        return merged
+            if api_game is None:
+                merged.append(html_game)
+                consumed_keys.add(_recent_game_key(html_game))
+            else:
+                merged.append(
+                    replace(
+                        api_game,
+                        name=html_game.name or api_game.name,
+                        recent_text=html_game.recent_text or api_game.recent_text,
+                        total_text=html_game.total_text or api_game.total_text,
+                        header_url=html_game.header_url or api_game.header_url,
+                    )
+                )
+                consumed_keys.add(_recent_game_key(api_game))
+
+            if len(merged) >= count:
+                return merged
+
+        for api_game in games:
+            if _recent_game_key(api_game) in consumed_keys:
+                continue
+            merged.append(api_game)
+            if len(merged) >= count:
+                break
+
+        return merged[:count]
 
     def apply_prefetched_ban_status(self, data: dict | None) -> None:
         players = data.get("players") if data else None
@@ -420,6 +487,9 @@ class SteamAPI:
                     if len(self._recent_games) >= count:
                         break
             self._recent_games = self._merge_recent_game_html_headers(self._recent_games, count)
+            self._recent_games = self._prepend_current_game(
+                self._recent_games, count, self._fetch_user_data()
+            )
         return self._recent_games[:count]
 
     def get_recent_total_minutes(self) -> int:

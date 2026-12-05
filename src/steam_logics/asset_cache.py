@@ -30,12 +30,17 @@ class AssetCacheStats:
     network_fetches: int = 0
     misses: int = 0
     writes: int = 0
+    negative_hits: int = 0
 
 
 class AsyncAssetCache:
+    NEGATIVE_TTL_SECONDS = 10 * 60
+    NEGATIVE_MAX_ITEMS = 4096
+
     def __init__(self):
         self._memory: OrderedDict[str, bytes] = OrderedDict()
         self._memory_bytes = 0
+        self._negative: OrderedDict[str, float] = OrderedDict()
         self._locks: dict[str, asyncio.Lock] = {}
         self._lock = asyncio.Lock()
         self._fetch_semaphore = asyncio.Semaphore(get_asset_fetch_concurrency())
@@ -61,6 +66,9 @@ class AsyncAssetCache:
         if cached is not None:
             self.stats.memory_hits += 1
             return cached
+        if await self._is_negative(url):
+            self.stats.negative_hits += 1
+            return b""
 
         lock = await self._get_key_lock(url)
         try:
@@ -69,6 +77,9 @@ class AsyncAssetCache:
                 if cached is not None:
                     self.stats.memory_hits += 1
                     return cached
+                if await self._is_negative(url):
+                    self.stats.negative_hits += 1
+                    return b""
 
                 disk_bytes = await asyncio.to_thread(self._read_disk, url)
                 if disk_bytes:
@@ -81,6 +92,7 @@ class AsyncAssetCache:
                     content = await self._fetch_with_fallbacks(url)
 
                 if not content:
+                    await self._set_negative(url)
                     return b""
 
                 self.stats.network_fetches += 1
@@ -94,7 +106,9 @@ class AsyncAssetCache:
     async def _fetch_with_fallbacks(self, url: str) -> bytes:
         for candidate_url in self._asset_url_candidates(url):
             content = await async_get_bytes(
-                candidate_url, url_validator=is_allowed_asset_url
+                candidate_url,
+                url_validator=is_allowed_asset_url,
+                log_errors=False,
             )
             if content:
                 return content
@@ -109,15 +123,8 @@ class AsyncAssetCache:
             candidates.extend(
                 [
                     f"https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/{appid}/header.jpg",
-                    f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/header.jpg",
-                    f"https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{appid}/header.jpg",
                     f"https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/{appid}/capsule_231x87.jpg",
-                    f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/capsule_231x87.jpg",
-                    f"https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{appid}/capsule_231x87.jpg",
                     f"https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/{appid}/capsule_184x69.jpg",
-                    f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{appid}/capsule_184x69.jpg",
-                    f"https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{appid}/capsule_184x69.jpg",
-                    f"https://cdn.akamai.steamstatic.com/steam/apps/{appid}/header.jpg",
                 ]
             )
 
@@ -148,6 +155,25 @@ class AsyncAssetCache:
             while len(self._memory) > max_items or self._memory_bytes > max_bytes:
                 _, evicted = self._memory.popitem(last=False)
                 self._memory_bytes -= len(evicted)
+
+    async def _is_negative(self, url: str) -> bool:
+        now = time.monotonic()
+        async with self._lock:
+            expires_at = self._negative.get(url)
+            if expires_at is None:
+                return False
+            if expires_at <= now:
+                self._negative.pop(url, None)
+                return False
+            self._negative.move_to_end(url)
+            return True
+
+    async def _set_negative(self, url: str) -> None:
+        async with self._lock:
+            self._negative[url] = time.monotonic() + self.NEGATIVE_TTL_SECONDS
+            self._negative.move_to_end(url)
+            while len(self._negative) > self.NEGATIVE_MAX_ITEMS:
+                self._negative.popitem(last=False)
 
     async def _get_key_lock(self, url: str) -> asyncio.Lock:
         async with self._lock:
@@ -235,6 +261,7 @@ class AsyncAssetCache:
         async with self._lock:
             self._memory.clear()
             self._memory_bytes = 0
+            self._negative.clear()
             self._locks.clear()
 
     def reset_stats(self) -> None:
@@ -244,6 +271,7 @@ class AsyncAssetCache:
         async with self._lock:
             memory_items = len(self._memory)
             memory_bytes = self._memory_bytes
+            negative_items = len(self._negative)
 
         disk_items = 0
         disk_bytes = 0
@@ -256,6 +284,7 @@ class AsyncAssetCache:
         return {
             "memory_items": memory_items,
             "memory_bytes": memory_bytes,
+            "negative_items": negative_items,
             "disk_items": disk_items,
             "disk_bytes": disk_bytes,
             "memory_hits": self.stats.memory_hits,
@@ -263,6 +292,7 @@ class AsyncAssetCache:
             "network_fetches": self.stats.network_fetches,
             "misses": self.stats.misses,
             "writes": self.stats.writes,
+            "negative_hits": self.stats.negative_hits,
         }
 
 

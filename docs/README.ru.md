@@ -35,7 +35,7 @@
 | По ссылке | Просто отправь URL Steam-профиля |
 | Inline-режим | `@YourBotUsername andr4yka1` |
 
-Для inline-режима включи `/setinline` в [@BotFather](https://t.me/BotFather). `@YourBotUsername` замени на настоящий username своего бота.
+Для inline-режима включи `/setinline` в [@BotFather](https://t.me/BotFather). Бот подготавливает карточку до показа результата, поэтому `/setinlinefeedback` для генерации не требуется. `@YourBotUsername` замени на настоящий username своего бота.
 
 ## Архитектура
 

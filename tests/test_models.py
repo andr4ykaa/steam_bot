@@ -35,7 +35,27 @@ class SteamProfileDataTest(unittest.TestCase):
 
         self.assertEqual(
             profile.asset_urls(),
-            ["https://avatar", "https://flag", "https://badge", "https://header", "https://emoji"],
+            [
+                "https://avatar",
+                "https://flag",
+                "https://badge",
+                "https://header",
+                "https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/10/header.jpg",
+                "https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/11/header.jpg",
+                "https://emoji",
+            ],
+        )
+
+        profile.online_status = 7
+        profile.recent_games = [
+            RecentGame(
+                appid=2786680,
+                name="美女，请别影响我学习",
+                recent_text="В игре",
+            )
+        ]
+        self.assertEqual(
+            profile.get_current_game_name(), "美女，请别影响我学习"
         )
 
 

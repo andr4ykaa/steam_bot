@@ -13,7 +13,7 @@ from src.telegram_logics.callback_factories import (
     RecentCallback,
 )
 from src.telegram_logics.inline import generate_inline_profile
-from src.telegram_logics.inline_state import pop_inline_input
+from src.telegram_logics.inline_state import claim_inline_generation, pop_inline_input
 from src.telegram_logics.keyboards import recent_profiles_keyboard
 from src.telegram_logics.rendering import render_and_send
 
@@ -68,6 +68,10 @@ async def handle_inline_generate_callback(
     profile_input = pop_inline_input(callback_data.token)
     if not profile_input:
         await callback.answer("Запрос устарел. Введи ник заново.", show_alert=True)
+        return
+
+    if not claim_inline_generation(callback_data.token):
+        await callback.answer("Карточка уже собирается.")
         return
 
     await callback.answer("Генерирую...")

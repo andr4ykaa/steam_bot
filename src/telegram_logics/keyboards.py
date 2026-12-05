@@ -45,13 +45,26 @@ def profile_keyboard(steam_id: str) -> InlineKeyboardMarkup:
 
 def inline_generate_keyboard(token: str) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
-    builder.button(text="Сгенерировать", callback_data=_inline_generate_data(token))
+    # An inline keyboard makes Telegram include inline_message_id in
+    # chosen_inline_result. The callback remains a fallback when Telegram does
+    # not deliver statistical chosen-result feedback.
+    builder.button(text="Собираю…", callback_data=_inline_generate_data(token))
     return builder.as_markup()
 
 
 def inline_generating_keyboard(token: str = INLINE_WAIT_TOKEN) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="Собираю...", callback_data=_inline_wait_data(token))
+    return builder.as_markup()
+
+
+def open_bot_keyboard(bot_username: str) -> InlineKeyboardMarkup:
+    username = (bot_username or "").strip().lstrip("@")
+    builder = InlineKeyboardBuilder()
+    builder.button(
+        text="Открыть ЛС с ботом",
+        url=f"https://t.me/{username}?start=inline_error",
+    )
     return builder.as_markup()
 
 
